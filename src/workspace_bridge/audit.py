@@ -1,0 +1,272 @@
+"""Thread-safe SQLite audit logging for WorkspaceBridge operations."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from typing import Any
+
+
+class AuditLogger:
+    """Record requests, tool calls, file changes, deleted items, and artifacts."""
+
+    _SENSITIVE_MARKERS = (
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "TOKEN",
+        "AUTHORIZATION",
+        "API_KEY",
+        "PRIVATE_KEY",
+        "SSH_KEY",
+    )
+
+    def __init__(self, db_path: str):
+        self.db_path = os.path.abspath(db_path)
+        self._lock = threading.RLock()
+        self._initialize()
+
+    def _initialize(self) -> None:
+        parent = os.path.dirname(self.db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with self._lock, self._connect() as connection:
+            connection.executescript(SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path, timeout=30)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    def log_request(self, request_id: str, tool_name: str, params: dict) -> None:
+        safe_params = self._sanitize(params)
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO requests (request_id, tool_name, params, timestamp) VALUES (?, ?, ?, ?)",
+                (
+                    request_id,
+                    tool_name,
+                    json.dumps(safe_params, ensure_ascii=False, default=str),
+                    time.time(),
+                ),
+            )
+
+    def log_tool_call(
+        self,
+        request_id: str,
+        tool_name: str,
+        root: str | None = None,
+        relative_path: str | None = None,
+        command_summary: str | None = None,
+        risk_level: str = "low",
+        exit_code: int | None = None,
+        duration_ms: int = 0,
+        file_hash: str | None = None,
+        error_code: str | None = None,
+        file_size: int | None = None,
+    ) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO tool_calls
+                    (request_id, tool_name, root, relative_path, command_summary,
+                     risk_level, exit_code, duration_ms, file_hash, error_code,
+                     file_size, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    tool_name,
+                    root,
+                    relative_path,
+                    command_summary,
+                    risk_level,
+                    exit_code,
+                    duration_ms,
+                    file_hash,
+                    error_code,
+                    file_size,
+                    time.time(),
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def log_file_change(
+        self,
+        request_id: str,
+        root: str,
+        relative_path: str,
+        operation: str,
+        old_hash: str | None = None,
+        new_hash: str | None = None,
+        snapshot_path: str | None = None,
+    ) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO file_changes
+                    (request_id, root, relative_path, operation, old_hash,
+                     new_hash, snapshot_path, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    root,
+                    relative_path,
+                    operation,
+                    old_hash,
+                    new_hash,
+                    snapshot_path,
+                    time.time(),
+                ),
+            )
+
+    def log_deleted_item(
+        self,
+        request_id: str,
+        original_path: str,
+        trash_path: str,
+        root: str,
+        relative_path: str,
+    ) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO deleted_items
+                    (request_id, original_path, trash_path, root, relative_path, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    original_path,
+                    trash_path,
+                    root,
+                    relative_path,
+                    time.time(),
+                ),
+            )
+
+    def log_artifact(
+        self,
+        request_id: str,
+        artifact_path: str,
+        format_type: str,
+        size: int,
+        sha256: str,
+        file_count: int,
+    ) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO artifacts
+                    (request_id, artifact_path, format, size, sha256, file_count, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    artifact_path,
+                    format_type,
+                    size,
+                    sha256,
+                    file_count,
+                    time.time(),
+                ),
+            )
+
+    def find_latest_deleted(self, original_path: str) -> tuple[str, str, str] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT trash_path, root, relative_path
+                FROM deleted_items
+                WHERE original_path = ?
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                (original_path,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row[0]), str(row[1]), str(row[2])
+
+    def _sanitize(self, value: Any, key: str = "") -> Any:
+        if key and any(marker in key.upper() for marker in self._SENSITIVE_MARKERS):
+            return "[REDACTED]"
+        if isinstance(value, dict):
+            return {str(item_key): self._sanitize(item_value, str(item_key)) for item_key, item_value in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._sanitize(item) for item in value]
+        if isinstance(value, str):
+            return value if len(value) <= 500 else value[:500] + "...[truncated]"
+        return value
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    params TEXT,
+    timestamp REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    root TEXT,
+    relative_path TEXT,
+    command_summary TEXT,
+    risk_level TEXT DEFAULT 'low',
+    exit_code INTEGER,
+    duration_ms INTEGER DEFAULT 0,
+    file_hash TEXT,
+    error_code TEXT,
+    file_size INTEGER,
+    timestamp REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS file_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    old_hash TEXT,
+    new_hash TEXT,
+    snapshot_path TEXT,
+    timestamp REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deleted_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    trash_path TEXT NOT NULL,
+    root TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    timestamp REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    artifact_path TEXT NOT NULL,
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    file_count INTEGER NOT NULL,
+    timestamp REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_requests_request_id ON requests(request_id);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_request_id ON tool_calls(request_id);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_name ON tool_calls(tool_name);
+CREATE INDEX IF NOT EXISTS idx_file_changes_request_id ON file_changes(request_id);
+CREATE INDEX IF NOT EXISTS idx_deleted_items_original_path ON deleted_items(original_path);
+CREATE INDEX IF NOT EXISTS idx_artifacts_request_id ON artifacts(request_id);
+"""

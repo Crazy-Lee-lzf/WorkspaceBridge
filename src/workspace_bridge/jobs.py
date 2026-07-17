@@ -1,0 +1,246 @@
+"""Persistent background job manager for WorkspaceBridge."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Optional
+
+import psutil
+
+from .schemas import JobResult, JobStatus
+
+
+def _terminate_process_tree(pid: int) -> None:
+    try:
+        parent = psutil.Process(pid)
+    except psutil.Error:
+        return
+    children = parent.children(recursive=True)
+    for process in children:
+        try:
+            process.terminate()
+        except psutil.Error:
+            pass
+    try:
+        parent.terminate()
+    except psutil.Error:
+        pass
+    _, alive = psutil.wait_procs(children + [parent], timeout=2)
+    for process in alive:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+
+
+class JobManager:
+    """Run and track background commands with state persisted to disk."""
+
+    def __init__(self, job_dir: str, max_parallel: int = 3, max_timeout: int = 1800,
+                 max_stdout: int = 50000, max_stderr: int = 50000,
+                 kill_tree: bool = True):
+        self.job_dir = os.path.abspath(job_dir)
+        self.max_parallel = max_parallel
+        self.max_timeout = max_timeout
+        self.max_stdout = max_stdout
+        self.max_stderr = max_stderr
+        self.kill_tree = kill_tree
+        self._lock = threading.RLock()
+        self._jobs: dict[str, dict] = {}
+        self._processes: dict[str, subprocess.Popen] = {}
+        os.makedirs(self.job_dir, exist_ok=True)
+        self._load_state()
+
+    def _job_path(self, job_id: str) -> str:
+        return os.path.join(self.job_dir, f"{job_id}.json")
+
+    def _load_state(self) -> None:
+        for file_path in Path(self.job_dir).glob("job_*.json"):
+            try:
+                job = json.loads(file_path.read_text(encoding="utf-8"))
+                if job.get("status") in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}:
+                    job["status"] = JobStatus.INTERRUPTED.value
+                    job["finished_at"] = time.time()
+                    self._save_job(job)
+                self._jobs[job["job_id"]] = job
+            except (OSError, json.JSONDecodeError, KeyError):
+                continue
+
+    def _save_job(self, job: dict) -> None:
+        target = Path(self._job_path(job["job_id"]))
+        temporary = target.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, target)
+
+    def start_job(self, cmd: list[str], root: str, cwd: str = "",
+                  env: Optional[dict] = None, timeout_sec: Optional[int] = None) -> str:
+        with self._lock:
+            running = sum(
+                1 for job in self._jobs.values()
+                if job.get("status") in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
+            )
+            if running >= self.max_parallel:
+                raise RuntimeError(f"Max parallel jobs ({self.max_parallel}) reached")
+
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        timeout = min(max(1, int(timeout_sec or self.max_timeout)), self.max_timeout)
+        output_dir = Path(self.job_dir) / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        stdout_path = output_dir / "stdout.log"
+        stderr_path = output_dir / "stderr.log"
+        job = {
+            "job_id": job_id,
+            "status": JobStatus.QUEUED.value,
+            "command": cmd,
+            "command_summary": subprocess.list2cmdline(cmd)[:500],
+            "root": root,
+            "cwd": cwd,
+            "timeout_sec": timeout,
+            "created_at": time.time(),
+            "started_at": None,
+            "finished_at": None,
+            "exit_code": None,
+            "stdout_path": str(stdout_path),
+            "stderr_path": str(stderr_path),
+        }
+        with self._lock:
+            self._jobs[job_id] = job
+            self._save_job(job)
+
+        thread = threading.Thread(
+            target=self._run_job,
+            args=(job_id, cmd, cwd, env, timeout, str(stdout_path), str(stderr_path)),
+            daemon=True,
+            name=f"WorkspaceBridge-{job_id}",
+        )
+        thread.start()
+        return job_id
+
+    def _run_job(self, job_id: str, cmd: list[str], cwd: str, env: Optional[dict],
+                 timeout: int, stdout_path: str, stderr_path: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.get("status") == JobStatus.CANCELLED.value:
+                return
+            job["status"] = JobStatus.RUNNING.value
+            job["started_at"] = time.time()
+            self._save_job(job)
+
+        exit_code = -1
+        status = JobStatus.FAILED.value
+        try:
+            popen_options = (
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                if os.name == "nt" else {"start_new_session": True}
+            )
+            with open(stdout_path, "w", encoding="utf-8", errors="replace") as out,                     open(stderr_path, "w", encoding="utf-8", errors="replace") as err:
+                process = subprocess.Popen(
+                    cmd, cwd=cwd or None, env=env, stdout=out, stderr=err,
+                    text=True, encoding="utf-8", errors="replace", **popen_options,
+                )
+                with self._lock:
+                    self._processes[job_id] = process
+                try:
+                    process.wait(timeout=timeout)
+                    exit_code = int(process.returncode or 0)
+                    status = JobStatus.SUCCEEDED.value if exit_code == 0 else JobStatus.FAILED.value
+                except subprocess.TimeoutExpired:
+                    self._kill_process(job_id)
+                    status = JobStatus.TIMED_OUT.value
+        except Exception as exc:
+            with open(stderr_path, "a", encoding="utf-8", errors="replace") as err:
+                err.write(f"\n[ERROR] {exc}\n")
+
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job:
+                if job.get("status") != JobStatus.CANCELLED.value:
+                    job["status"] = status
+                job["exit_code"] = exit_code
+                job["finished_at"] = time.time()
+                self._save_job(job)
+            self._processes.pop(job_id, None)
+
+    def _kill_process(self, job_id: str) -> None:
+        process = self._processes.get(job_id)
+        if process is None:
+            return
+        if self.kill_tree:
+            _terminate_process_tree(process.pid)
+        else:
+            try:
+                process.terminate()
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+
+    def get_status(self, job_id: str) -> Optional[JobResult]:
+        job = self._jobs.get(job_id)
+        if not job:
+            return None
+        result = JobResult(
+            job_id=job["job_id"],
+            status=JobStatus(job["status"]),
+            command_summary=job["command_summary"],
+            root=job["root"],
+            created_at=job["created_at"],
+            started_at=job.get("started_at"),
+            finished_at=job.get("finished_at"),
+            exit_code=job.get("exit_code"),
+        )
+        if job.get("started_at") and job.get("finished_at"):
+            result.duration_ms = int((job["finished_at"] - job["started_at"]) * 1000)
+        return result
+
+    def read_log(self, job_id: str) -> Optional[dict]:
+        job = self._jobs.get(job_id)
+        if not job:
+            return None
+        result: dict = {"job_id": job_id, "status": job["status"]}
+        for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
+            path = Path(job.get(stream, ""))
+            if not path.is_file():
+                result[key] = None
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+            limit = self.max_stdout if key == "stdout" else self.max_stderr
+            if len(content) > limit:
+                half = max(1, limit // 2)
+                result[f"{key}_head"] = content[:half]
+                result[f"{key}_tail"] = content[-half:]
+                result[f"{key}_truncated"] = True
+            else:
+                result[key] = content
+                result[f"{key}_truncated"] = False
+        return result
+
+    def stop_job(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] not in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}:
+                return False
+            job["status"] = JobStatus.CANCELLED.value
+            job["finished_at"] = time.time()
+            self._save_job(job)
+        self._kill_process(job_id)
+        return True
+
+    def list_jobs(self) -> list[dict]:
+        return [
+            {
+                "job_id": job["job_id"],
+                "status": job["status"],
+                "command_summary": job["command_summary"],
+                "created_at": job["created_at"],
+            }
+            for job in sorted(self._jobs.values(), key=lambda item: item["created_at"], reverse=True)
+        ]

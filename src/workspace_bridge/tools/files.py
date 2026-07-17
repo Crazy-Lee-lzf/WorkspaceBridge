@@ -1,0 +1,366 @@
+"""File operation tools: list, read, write, patch, copy, move, delete, restore."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import Optional
+
+from ..audit import AuditLogger
+from ..config import Config
+from ..security.guards import PathGuard, get_file_info, sha256_file
+
+
+def _apply_unified_patch_text(original: str, patch_content: str) -> str:
+    """Apply unified-diff hunks to one text file without external tools."""
+    import re
+
+    newline = "\r\n" if "\r\n" in original else "\n"
+    had_final_newline = original.endswith(("\n", "\r"))
+    source = original.splitlines()
+    patch_lines = patch_content.splitlines()
+    output: list[str] = []
+    source_index = 0
+    index = 0
+    hunk_pattern = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+    applied_hunks = 0
+
+    while index < len(patch_lines):
+        line = patch_lines[index]
+        match = hunk_pattern.match(line)
+        if not match:
+            index += 1
+            continue
+
+        old_start = int(match.group(1))
+        hunk_source_index = max(0, old_start - 1)
+        if hunk_source_index < source_index:
+            raise ValueError("Patch failed: overlapping or out-of-order hunks")
+        output.extend(source[source_index:hunk_source_index])
+        source_index = hunk_source_index
+        index += 1
+
+        while index < len(patch_lines) and not hunk_pattern.match(patch_lines[index]):
+            hunk_line = patch_lines[index]
+            index += 1
+            if hunk_line.startswith("\\ No newline at end of file"):
+                continue
+            if not hunk_line:
+                raise ValueError("Patch failed: malformed hunk line")
+            marker, text = hunk_line[0], hunk_line[1:]
+            if marker == " ":
+                if source_index >= len(source) or source[source_index] != text:
+                    raise ValueError(f"Patch failed: context mismatch near line {source_index + 1}")
+                output.append(source[source_index])
+                source_index += 1
+            elif marker == "-":
+                if source_index >= len(source) or source[source_index] != text:
+                    raise ValueError(f"Patch failed: removal mismatch near line {source_index + 1}")
+                source_index += 1
+            elif marker == "+":
+                output.append(text)
+            else:
+                raise ValueError(f"Patch failed: unsupported hunk marker {marker!r}")
+        applied_hunks += 1
+
+    if applied_hunks == 0:
+        raise ValueError("Patch failed: no unified diff hunks found")
+    output.extend(source[source_index:])
+    result = newline.join(output)
+    if had_final_newline:
+        result += newline
+    return result
+
+
+class FileTools:
+    """Secure file operations within allowed roots."""
+
+    def __init__(self, config: Config, audit: AuditLogger):
+        self.config = config
+        self.audit = audit
+        self.guard = PathGuard(config)
+
+    def list_directory(self, request_id: str, root: str, path: str = "",
+                       max_entries: Optional[int] = None) -> dict:
+        max_e = max_entries or self.config.limits.max_directory_entries
+        real = self.guard.resolve(root, path)
+        if not os.path.isdir(real):
+            raise ValueError(f"Not a directory: {path}")
+
+        entries = []
+        with os.scandir(real) as it:
+            for entry in it:
+                if len(entries) >= max_e:
+                    break
+                info = {
+                    "name": entry.name,
+                    "is_dir": entry.is_dir(),
+                    "size": entry.stat().st_size if not entry.is_dir() else 0,
+                    "modified": entry.stat().st_mtime,
+                }
+                entries.append(info)
+
+        self.audit.log_tool_call(request_id, "wb_list_directory", root=root,
+                                 relative_path=path, risk_level="low")
+        return {
+            "root": root,
+            "path": path,
+            "entries": entries,
+            "count": len(entries),
+            "truncated": len(entries) >= max_e,
+        }
+
+    def read_file(self, request_id: str, root: str, path: str) -> dict:
+        real = self.guard.resolve(root, path)
+        if not os.path.isfile(real):
+            raise ValueError(f"Not a file: {path}")
+
+        max_bytes = self.config.limits.max_read_file_mb * 1024 * 1024
+        file_size = os.path.getsize(real)
+        truncated = file_size > max_bytes
+
+        with open(real, "rb") as f:
+            content = f.read(max_bytes)
+
+        # Try to decode as text
+        try:
+            text = content.decode("utf-8")
+            encoding = "utf-8"
+        except UnicodeDecodeError:
+            text = content.hex()
+            encoding = "hex"
+
+        file_hash = sha256_file(real, max_bytes * 2)
+        info = get_file_info(real)
+
+        self.audit.log_tool_call(request_id, "wb_read_file", root=root,
+                                 relative_path=path, risk_level="low",
+                                 file_hash=file_hash, file_size=file_size)
+        return {
+            "root": root,
+            "path": path,
+            "content": text,
+            "encoding": encoding,
+            "size": file_size,
+            "sha256": file_hash,
+            "modified": info["modified"],
+            "truncated": truncated,
+        }
+
+    def write_file(self, request_id: str, root: str, path: str,
+                   content: str, encoding: str = "utf-8",
+                   expected_sha256: str = "") -> dict:
+        real = self.guard.validate_write(root, path)
+
+        # Conflict detection: if expected_sha256 provided, verify current file matches
+        if expected_sha256 and os.path.exists(real):
+            current_hash = sha256_file(real)
+            if current_hash != expected_sha256:
+                raise ValueError(
+                    f"CONFLICT: file was modified since last read. "
+                    f"Expected SHA256={expected_sha256[:12]}..., Current SHA256={current_hash[:12]}..."
+                )
+
+        max_bytes = self.config.limits.max_write_file_mb * 1024 * 1024
+        if encoding == "hex":
+            data = bytes.fromhex(content)
+        elif encoding == "base64":
+            import base64
+            data = base64.b64decode(content)
+        else:
+            data = content.encode("utf-8")
+
+        if len(data) > max_bytes:
+            raise ValueError(f"Content exceeds max write size ({self.config.limits.max_write_file_mb}MB)")
+
+        # Snapshot before write
+        old_hash = None
+        snapshot_path = None
+        if self.config.policy.snapshot_before_write and os.path.exists(real):
+            old_hash = sha256_file(real)
+            snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
+            os.makedirs(snapshot_dir, exist_ok=True)
+            snapshot_path = os.path.join(snapshot_dir, f"{request_id}_{int(time.time())}_{os.path.basename(path)}")
+            shutil.copy2(real, snapshot_path)
+
+        # Atomic write: write to temp file then rename
+        dir_name = os.path.dirname(real)
+        os.makedirs(dir_name, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=dir_name, prefix=".wb_tmp_")
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+            os.close(fd)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, real)
+        except Exception:
+            os.close(fd)
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+
+        new_hash = sha256_file(real)
+        info = get_file_info(real)
+
+        self.audit.log_tool_call(request_id, "wb_write_file", root=root,
+                                 relative_path=path, risk_level="medium",
+                                 file_hash=new_hash, file_size=len(data))
+        self.audit.log_file_change(request_id, root, path, "write",
+                                   old_hash=old_hash, new_hash=new_hash,
+                                   snapshot_path=snapshot_path)
+        return {
+            "root": root,
+            "path": path,
+            "size": len(data),
+            "sha256": new_hash,
+            "modified": info["modified"],
+            "had_snapshot": snapshot_path is not None,
+        }
+
+    def apply_patch(self, request_id: str, root: str, path: str,
+                    patch_content: str, expected_sha256: str = "") -> dict:
+        """Apply a unified diff patch to a single text file."""
+        real = self.guard.validate_write(root, path)
+        if not os.path.isfile(real):
+            raise ValueError(f"Not a file: {path}")
+
+        current_hash = sha256_file(real)
+        if expected_sha256 and current_hash != expected_sha256:
+            raise ValueError(
+                f"CONFLICT: file was modified since last read. "
+                f"Expected SHA256={expected_sha256[:12]}..., Current SHA256={current_hash[:12]}..."
+            )
+
+        raw = Path(real).read_bytes()
+        try:
+            original = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Patch failed: target file is not UTF-8 text") from exc
+        patched = _apply_unified_patch_text(original, patch_content)
+
+        snapshot_path = None
+        if self.config.policy.snapshot_before_write:
+            snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
+            os.makedirs(snapshot_dir, exist_ok=True)
+            snapshot_path = os.path.join(
+                snapshot_dir, f"{request_id}_{int(time.time())}_{os.path.basename(path)}"
+            )
+            shutil.copy2(real, snapshot_path)
+
+        dir_name = os.path.dirname(real)
+        fd, temp_path = tempfile.mkstemp(dir=dir_name, prefix=".wb_patch_")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(patched.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, real)
+        except Exception:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+            raise
+
+        new_hash = sha256_file(real)
+        self.audit.log_tool_call(
+            request_id, "wb_apply_patch", root=root, relative_path=path,
+            risk_level="medium", file_hash=new_hash,
+        )
+        self.audit.log_file_change(
+            request_id, root, path, "patch", old_hash=current_hash,
+            new_hash=new_hash, snapshot_path=snapshot_path,
+        )
+        return {"root": root, "path": path, "sha256": new_hash, "patched": True}
+
+    def copy_path(self, request_id: str, root: str, source: str,
+                  destination: str) -> dict:
+        real_src = self.guard.resolve(root, source)
+        real_dst = self.guard.validate_write(root, destination)
+
+        if not os.path.exists(real_src):
+            raise ValueError(f"Source not found: {source}")
+        if os.path.exists(real_dst):
+            raise ValueError(f"Destination already exists: {destination}")
+
+        os.makedirs(os.path.dirname(real_dst), exist_ok=True)
+
+        if os.path.isdir(real_src):
+            shutil.copytree(real_src, real_dst)
+        else:
+            shutil.copy2(real_src, real_dst)
+
+        new_hash = sha256_file(real_dst) if os.path.isfile(real_dst) else None
+        self.audit.log_tool_call(request_id, "wb_copy_path", root=root,
+                                 relative_path=f"{source} -> {destination}",
+                                 risk_level="medium", file_hash=new_hash)
+        return {"source": source, "destination": destination, "copied": True}
+
+    def move_path(self, request_id: str, root: str, source: str,
+                  destination: str) -> dict:
+        real_src = self.guard.resolve(root, source)
+        real_dst = self.guard.validate_write(root, destination)
+
+        if not os.path.exists(real_src):
+            raise ValueError(f"Source not found: {source}")
+        if os.path.exists(real_dst):
+            raise ValueError(f"Destination already exists: {destination}")
+
+        os.makedirs(os.path.dirname(real_dst), exist_ok=True)
+        shutil.move(real_src, real_dst)
+
+        self.audit.log_tool_call(request_id, "wb_move_path", root=root,
+                                 relative_path=f"{source} -> {destination}",
+                                 risk_level="medium")
+        self.audit.log_file_change(request_id, root, source, "move_to",
+                                   new_hash=None)
+        return {"source": source, "destination": destination, "moved": True}
+
+    def delete_path(self, request_id: str, root: str, path: str) -> dict:
+        real = self.guard.resolve(root, path)
+        if not os.path.exists(real):
+            raise ValueError(f"Path not found: {path}")
+
+        if self.config.policy.trash_instead_of_delete:
+            trash_dir = self.config.state.trash_dir
+            os.makedirs(trash_dir, exist_ok=True)
+            trash_name = f"{request_id}_{int(time.time())}_{os.path.basename(real)}"
+            trash_path = os.path.join(trash_dir, trash_name)
+            shutil.move(real, trash_path)
+            self.audit.log_deleted_item(request_id, real, trash_path, root, path)
+            self.audit.log_tool_call(request_id, "wb_delete_path", root=root,
+                                     relative_path=path, risk_level="high")
+            return {"path": path, "deleted": True, "trash_path": trash_path, "recoverable": True}
+        else:
+            if os.path.isdir(real):
+                shutil.rmtree(real)
+            else:
+                os.unlink(real)
+            self.audit.log_tool_call(request_id, "wb_delete_path", root=root,
+                                     relative_path=path, risk_level="high")
+            return {"path": path, "deleted": True, "recoverable": False}
+
+    def restore_deleted(self, request_id: str, original_path: str) -> dict:
+        """Restore a previously deleted file from trash.
+
+        original_path is the real filesystem path that was deleted.
+        """
+        row = self.audit.find_latest_deleted(original_path)
+
+        if not row:
+            raise ValueError(f"No deleted record found for: {original_path}")
+
+        trash_path, root, relative_path = row
+        if not os.path.exists(trash_path):
+            raise ValueError(f"Trash entry no longer exists: {trash_path}")
+
+        # Validate the original path is within a root
+        real_original = self.guard.resolve(root, relative_path)
+        if os.path.exists(real_original):
+            raise ValueError(f"Destination already exists: {original_path}")
+
+        shutil.move(trash_path, real_original)
+        self.audit.log_tool_call(request_id, "wb_restore_deleted", root=root,
+                                 relative_path=relative_path, risk_level="medium")
+        return {"restored": True, "path": original_path}

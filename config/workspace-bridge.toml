@@ -1,0 +1,45 @@
+[server]
+host = "127.0.0.1"
+port = 27677
+transport = "streamable-http"
+log_level = "info"
+
+[state]
+database = "../data/workspace-bridge.db"
+artifact_dir = "../data/artifacts"
+trash_dir = "../data/trash"
+job_dir = "../data/jobs"
+log_dir = "../data/logs"
+pid_file = "../data/workspace-bridge.pid"
+
+[[roots]]
+name = "workspace"
+path = 'E:\codex'
+permission = "read-write"
+allow_process = true
+allow_shell = true
+
+[execution]
+max_timeout_sec = 1800
+max_stdout_chars = 50000
+max_stderr_chars = 50000
+max_parallel_jobs = 3
+kill_process_tree_on_timeout = true
+default_shell = "cmd.exe"
+
+[limits]
+max_read_file_mb = 10
+max_write_file_mb = 50
+max_archive_mb = 2048
+max_directory_entries = 5000
+
+[policy]
+snapshot_before_write = true
+trash_instead_of_delete = true
+shell_enabled = true
+
+[git]
+enabled = true
+allow_commit = false
+allow_push = false
+allow_force = false

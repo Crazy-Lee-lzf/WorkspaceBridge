@@ -1,0 +1,129 @@
+"""Git tools: status, diff, log (read-only in v1)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from typing import Optional
+
+from ..audit import AuditLogger
+from ..config import Config
+from ..security.guards import PathGuard
+
+
+class GitTools:
+    """Read-only git operations."""
+
+    def __init__(self, config: Config, audit: AuditLogger):
+        self.config = config
+        self.audit = audit
+        self.guard = PathGuard(config)
+
+    def _find_git_root(self, root: str, path: str) -> str:
+        """Find the git repository root for a given path."""
+        real = self.guard.resolve(root, path)
+        # Walk up to find .git
+        current = real if os.path.isdir(real) else os.path.dirname(real)
+        while current and current != "/":
+            if os.path.isdir(os.path.join(current, ".git")):
+                return current
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+        raise ValueError(f"No git repository found at or above: {path}")
+
+    def _check_enabled(self) -> None:
+        if not self.config.git.enabled:
+            raise ValueError("Git operations are disabled in configuration")
+
+    def git_status(self, request_id: str, root: str, path: str = "") -> dict:
+        self._check_enabled()
+        repo = self._find_git_root(root, path)
+        try:
+            proc = subprocess.run(
+                ["git", "-C", repo, "status", "--porcelain", "--branch"],
+                capture_output=True, text=True, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError("Git status timed out")
+
+        lines = proc.stdout.strip().split("\n")
+        branch_info = ""
+        changed = []
+        for line in lines:
+            if line.startswith("## "):
+                branch_info = line[3:]
+            elif line.strip():
+                changed.append(line)
+
+        self.audit.log_tool_call(request_id, "wb_git_status", root=root,
+                                 relative_path=path, risk_level="low")
+        return {
+            "repository": repo,
+            "branch_info": branch_info,
+            "changed_files": changed,
+            "dirty": len(changed) > 0,
+        }
+
+    def git_diff(self, request_id: str, root: str, path: str = "",
+                 staged: bool = False, file_path: Optional[str] = None) -> dict:
+        self._check_enabled()
+        repo = self._find_git_root(root, path)
+        cmd = ["git", "-C", repo, "diff"]
+        if staged:
+            cmd.append("--staged")
+        if file_path:
+            # Validate file_path is within the repo
+            validated = self.guard.resolve(root, file_path)
+            cmd.append("--")
+            cmd.append(validated)
+
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Git diff timed out")
+
+        diff_text = proc.stdout
+        truncated = len(diff_text) > 50000
+        if truncated:
+            diff_text = diff_text[:50000] + "\n...[truncated]"
+
+        self.audit.log_tool_call(request_id, "wb_git_diff", root=root,
+                                 relative_path=path, risk_level="low")
+        return {
+            "repository": repo,
+            "staged": staged,
+            "diff": diff_text,
+            "truncated": truncated,
+        }
+
+    def git_log(self, request_id: str, root: str, path: str = "",
+                max_count: int = 20) -> dict:
+        self._check_enabled()
+        repo = self._find_git_root(root, path)
+        cmd = ["git", "-C", repo, "log",
+               f"--max-count={max_count}",
+               "--format=%H|%ai|%an|%s"]
+
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Git log timed out")
+
+        commits = []
+        for line in proc.stdout.strip().split("\n"):
+            if not line:
+                continue
+            parts = line.split("|", 3)
+            if len(parts) >= 4:
+                commits.append({
+                    "hash": parts[0],
+                    "date": parts[1],
+                    "author": parts[2],
+                    "subject": parts[3],
+                })
+
+        self.audit.log_tool_call(request_id, "wb_git_log", root=root,
+                                 relative_path=path, risk_level="low")
+        return {"repository": repo, "commits": commits, "count": len(commits)}

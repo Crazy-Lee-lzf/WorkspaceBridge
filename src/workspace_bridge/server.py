@@ -1,0 +1,436 @@
+"""WorkspaceBridge MCP server."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import platform
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import psutil
+from mcp.server import Server
+from mcp.types import TextContent, Tool
+
+from .approvals import audit_command
+from .audit import AuditLogger
+from .config import Config, load_config
+from .jobs import JobManager
+from .schemas import ErrorCode, JobStatus
+from .security.guards import PathGuard
+from .tools.archive import ArchiveTools
+from .tools.files import FileTools
+from .tools.git_tools import GitTools
+from .tools.process import ProcessTools
+from .tools.search import SearchTools
+
+logger = logging.getLogger(__name__)
+
+
+TOOL_DEFINITIONS = [
+    {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
+    {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
+    {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
+
+    {"name": "wb_list_directory", "description": "List directory entries inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_entries": {"type": "integer"}}}},
+    {"name": "wb_read_file", "description": "Read a text or binary file. Binary data is returned as hexadecimal text.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "wb_write_file", "description": "Atomically write a file, optionally checking its previous SHA-256.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "content": {"type": "string"}, "encoding": {"type": "string", "enum": ["utf-8", "hex", "base64"], "default": "utf-8"}, "expected_sha256": {"type": "string"}}, "required": ["path", "content"]}},
+    {"name": "wb_apply_patch", "description": "Apply a unified diff patch to one file.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "patch_content": {"type": "string"}, "expected_sha256": {"type": "string"}}, "required": ["path", "patch_content"]}},
+    {"name": "wb_copy_path", "description": "Copy a file or directory inside one allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}},
+    {"name": "wb_move_path", "description": "Move or rename a file or directory inside one allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}},
+    {"name": "wb_delete_path", "description": "Delete a path. By default it is moved to recoverable trash.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "wb_restore_deleted", "description": "Restore a path previously moved to WorkspaceBridge trash.", "inputSchema": {"type": "object", "properties": {"original_path": {"type": "string"}}, "required": ["original_path"]}},
+
+    {"name": "wb_find_files", "description": "Find files and directories by name pattern.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "pattern": {"type": "string", "default": "*"}, "path": {"type": "string", "default": ""}, "max_results": {"type": "integer", "default": 200}}}},
+    {"name": "wb_search_text", "description": "Search text in files, using ripgrep when available and a Python fallback otherwise.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "query": {"type": "string"}, "path": {"type": "string", "default": ""}, "max_results": {"type": "integer", "default": 100}, "case_sensitive": {"type": "boolean", "default": False}}, "required": ["query"]}},
+    {"name": "wb_inspect_project", "description": "Inspect a project directory, including structure, languages, build files, README, and optional Git status.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}}}},
+
+    {"name": "wb_run_process", "description": "Run an executable with an explicit argument array and a timeout.", "inputSchema": {"type": "object", "properties": {"executable": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}, "default": []}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}, "env": {"type": "object"}}, "required": ["executable"]}},
+    {"name": "wb_run_shell", "description": "Run an audited shell command inside an allowed root.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}}, "required": ["command"]}},
+    {"name": "wb_start_job", "description": "Start a long-running background job. Command may be a shell string or an object with executable and args.", "inputSchema": {"type": "object", "properties": {"command": {}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer"}, "env": {"type": "object"}}, "required": ["command"]}},
+    {"name": "wb_get_job_status", "description": "Get background job status.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "wb_read_job_log", "description": "Read captured stdout and stderr for a background job.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "wb_stop_job", "description": "Stop a queued or running background job and its process tree.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+
+    {"name": "wb_git_status", "description": "Read Git working-tree status. The path may be inside a repository.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}}}},
+    {"name": "wb_git_diff", "description": "Read staged or unstaged Git diff.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "staged": {"type": "boolean", "default": False}, "file_path": {"type": "string"}}}},
+    {"name": "wb_git_log", "description": "Read recent Git commit history.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_count": {"type": "integer", "default": 20}}}},
+
+    {"name": "wb_create_archive", "description": "Create a ZIP, TAR, or TAR.GZ artifact from workspace paths.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "paths": {"type": "array", "items": {"type": "string"}}, "format": {"type": "string", "enum": ["zip", "tar", "tar.gz"], "default": "zip"}, "archive_name": {"type": "string"}}, "required": ["paths"]}},
+    {"name": "wb_extract_archive", "description": "Safely extract a WorkspaceBridge artifact into an allowed root.", "inputSchema": {"type": "object", "properties": {"artifact_name": {"type": "string"}, "root": {"type": "string", "default": "workspace"}, "destination": {"type": "string", "default": ""}}, "required": ["artifact_name"]}},
+    {"name": "wb_list_artifacts", "description": "List generated archive artifacts.", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+TOOL_NAMES = [item["name"] for item in TOOL_DEFINITIONS]
+
+
+class WorkspaceBridgeServer:
+    def __init__(self, config: Config):
+        self.config = config
+        self.audit = AuditLogger(config.state.database)
+        self.guard = PathGuard(config)
+        self.file_tools = FileTools(config, self.audit)
+        self.search_tools = SearchTools(config, self.audit)
+        self.process_tools = ProcessTools(config, self.audit)
+        self.git_tools = GitTools(config, self.audit)
+        self.archive_tools = ArchiveTools(config, self.audit)
+        self.job_manager = JobManager(
+            job_dir=config.state.job_dir,
+            max_parallel=config.execution.max_parallel_jobs,
+            max_timeout=config.execution.max_timeout_sec,
+            max_stdout=config.execution.max_stdout_chars,
+            max_stderr=config.execution.max_stderr_chars,
+            kill_tree=config.execution.kill_process_tree_on_timeout,
+        )
+
+    @staticmethod
+    def _ok(operation: str, result: Any, request_id: str, duration_ms: int) -> dict:
+        return {
+            "ok": True,
+            "operation": operation,
+            "request_id": request_id,
+            "duration_ms": duration_ms,
+            "result": result,
+            "warnings": [],
+            "errors": [],
+        }
+
+    @staticmethod
+    def _error(operation: str, code: ErrorCode, message: str,
+               request_id: str, duration_ms: int) -> dict:
+        return {
+            "ok": False,
+            "operation": operation,
+            "request_id": request_id,
+            "duration_ms": duration_ms,
+            "result": None,
+            "warnings": [],
+            "errors": [{"code": code.value, "message": message}],
+        }
+
+    def dispatch(self, request_id: str, tool_name: str, params: dict) -> dict:
+        started = time.time()
+        try:
+            self.audit.log_request(request_id, tool_name, params)
+            root = params.get("root", "workspace")
+
+            if tool_name == "wb_get_capabilities":
+                result = self._capabilities()
+            elif tool_name == "wb_get_system_info":
+                result = self._system_info()
+            elif tool_name == "wb_get_disk_usage":
+                result = self._disk_usage(root, params.get("path", "."))
+            elif tool_name == "wb_list_processes":
+                result = self._list_processes(params.get("limit", 50))
+            elif tool_name == "wb_list_ports":
+                result = self._list_ports()
+            elif tool_name == "wb_list_directory":
+                result = self.file_tools.list_directory(request_id, root, params.get("path", ""), params.get("max_entries"))
+            elif tool_name == "wb_read_file":
+                result = self.file_tools.read_file(request_id, root, params["path"])
+            elif tool_name == "wb_write_file":
+                result = self.file_tools.write_file(request_id, root, params["path"], params["content"], params.get("encoding", "utf-8"), params.get("expected_sha256", ""))
+            elif tool_name == "wb_apply_patch":
+                result = self.file_tools.apply_patch(request_id, root, params["path"], params["patch_content"], params.get("expected_sha256", ""))
+            elif tool_name == "wb_copy_path":
+                result = self.file_tools.copy_path(request_id, root, params["source"], params["destination"])
+            elif tool_name == "wb_move_path":
+                result = self.file_tools.move_path(request_id, root, params["source"], params["destination"])
+            elif tool_name == "wb_delete_path":
+                result = self.file_tools.delete_path(request_id, root, params["path"])
+            elif tool_name == "wb_restore_deleted":
+                result = self.file_tools.restore_deleted(request_id, params["original_path"])
+            elif tool_name == "wb_find_files":
+                result = self.search_tools.find_files(request_id, root, params.get("pattern", "*"), params.get("path", ""), params.get("max_results", 200))
+            elif tool_name == "wb_search_text":
+                result = self.search_tools.search_text(request_id, root, params["query"], params.get("path", ""), params.get("max_results", 100), params.get("case_sensitive", False))
+            elif tool_name == "wb_inspect_project":
+                result = self.search_tools.inspect_project(request_id, root, params.get("path", ""))
+            elif tool_name == "wb_run_process":
+                result = self.process_tools.run_process(request_id, params["executable"], params.get("args", []), root, params.get("cwd", ""), params.get("timeout_sec", 120), params.get("env"))
+            elif tool_name == "wb_run_shell":
+                result = self.process_tools.run_shell(request_id, params["command"], root, params.get("cwd", ""), params.get("timeout_sec", 120))
+            elif tool_name == "wb_start_job":
+                result = self._start_job(params)
+            elif tool_name == "wb_get_job_status":
+                job = self.job_manager.get_status(params["job_id"])
+                if job is None:
+                    raise ValueError(f"Job not found: {params['job_id']}")
+                result = job.model_dump()
+            elif tool_name == "wb_read_job_log":
+                result = self.job_manager.read_log(params["job_id"])
+                if result is None:
+                    raise ValueError(f"Job not found: {params['job_id']}")
+            elif tool_name == "wb_stop_job":
+                if not self.job_manager.stop_job(params["job_id"]):
+                    raise ValueError(f"Cannot stop job: {params['job_id']}")
+                result = {"job_id": params["job_id"], "status": JobStatus.CANCELLED.value}
+            elif tool_name == "wb_git_status":
+                result = self.git_tools.git_status(request_id, root, params.get("path", ""))
+            elif tool_name == "wb_git_diff":
+                result = self.git_tools.git_diff(request_id, root, params.get("path", ""), params.get("staged", False), params.get("file_path"))
+            elif tool_name == "wb_git_log":
+                result = self.git_tools.git_log(request_id, root, params.get("path", ""), params.get("max_count", 20))
+            elif tool_name == "wb_create_archive":
+                result = self.archive_tools.create_archive(request_id, root, params["paths"], params.get("format", "zip"), params.get("archive_name"))
+            elif tool_name == "wb_extract_archive":
+                result = self.archive_tools.extract_archive(request_id, params["artifact_name"], root, params.get("destination", ""))
+            elif tool_name == "wb_list_artifacts":
+                result = self.archive_tools.list_artifacts(request_id)
+            else:
+                raise ValueError(f"Unknown tool: {tool_name}")
+
+            return self._ok(tool_name, result, request_id, int((time.time() - started) * 1000))
+        except ValueError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if "escape" in lowered or "traversal" in lowered:
+                code = ErrorCode.PATH_ESCAPE
+            elif "unknown root" in lowered or "not allowed" in lowered:
+                code = ErrorCode.PATH_NOT_ALLOWED
+            elif "not found" in lowered or "cannot stop job" in lowered:
+                code = ErrorCode.PATH_NOT_FOUND
+            elif "too large" in lowered or "exceeds" in lowered:
+                code = ErrorCode.FILE_TOO_LARGE
+            elif "rejected" in lowered or "dangerous" in lowered:
+                code = ErrorCode.DANGEROUS_COMMAND
+            elif "conflict" in lowered or "sha256" in lowered:
+                code = ErrorCode.FILE_CONFLICT
+            elif "disabled" in lowered:
+                code = ErrorCode.GIT_DISABLED
+            else:
+                code = ErrorCode.INVALID_PARAMS
+            return self._error(tool_name, code, message, request_id, int((time.time() - started) * 1000))
+        except Exception as exc:
+            logger.exception("Tool failed: %s", tool_name)
+            return self._error(tool_name, ErrorCode.INTERNAL_ERROR, str(exc), request_id, int((time.time() - started) * 1000))
+
+    def _capabilities(self) -> dict:
+        return {
+            "name": "WorkspaceBridge",
+            "version": "0.1.0",
+            "roots": self.guard.get_allowed_roots(),
+            "git_enabled": self.config.git.enabled,
+            "shell_enabled": self.config.policy.shell_enabled,
+            "shell_path": self.config.execution.default_shell,
+            "remote_workers": False,
+            "agent_execution": False,
+            "public_file_transfer": False,
+            "tools": TOOL_NAMES,
+            "limits": {
+                "max_read_file_mb": self.config.limits.max_read_file_mb,
+                "max_write_file_mb": self.config.limits.max_write_file_mb,
+                "max_archive_mb": self.config.limits.max_archive_mb,
+                "max_directory_entries": self.config.limits.max_directory_entries,
+                "max_timeout_sec": self.config.execution.max_timeout_sec,
+                "max_stdout_chars": self.config.execution.max_stdout_chars,
+                "max_parallel_jobs": self.config.execution.max_parallel_jobs,
+                "snapshot_before_write": self.config.policy.snapshot_before_write,
+                "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
+            },
+        }
+
+    def _system_info(self) -> dict:
+        first_root = self.config.roots[0].path
+        usage = psutil.disk_usage(first_root)
+        memory = psutil.virtual_memory()
+        return {
+            "hostname": platform.node(),
+            "os": f"{platform.system()} {platform.release()}",
+            "kernel": platform.version(),
+            "arch": platform.machine(),
+            "cpu_count": psutil.cpu_count(),
+            "memory_total_mb": int(memory.total / 1024 / 1024),
+            "memory_available_mb": int(memory.available / 1024 / 1024),
+            "disk_total_gb": round(usage.total / 1024 ** 3, 1),
+            "disk_free_gb": round(usage.free / 1024 ** 3, 1),
+            "python_version": sys.version,
+        }
+
+    def _disk_usage(self, root: str, relative_path: str) -> dict:
+        resolved = self.guard.resolve(root, relative_path)
+        target = resolved if os.path.exists(resolved) else str(Path(resolved).parent)
+        usage = psutil.disk_usage(target)
+        return {
+            "path": resolved,
+            "total_gb": round(usage.total / 1024 ** 3, 1),
+            "used_gb": round(usage.used / 1024 ** 3, 1),
+            "free_gb": round(usage.free / 1024 ** 3, 1),
+            "percent": usage.percent,
+        }
+
+    @staticmethod
+    def _list_processes(limit: int) -> dict:
+        processes = []
+        for process in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent"]):
+            try:
+                info = process.info
+                info["cpu_percent"] = round(info.get("cpu_percent") or 0, 1)
+                info["memory_percent"] = round(info.get("memory_percent") or 0, 1)
+                processes.append(info)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        processes.sort(key=lambda item: (item["cpu_percent"], item["memory_percent"]), reverse=True)
+        requested = min(max(1, int(limit)), 200)
+        return {"processes": processes[:requested], "count": len(processes)}
+
+    @staticmethod
+    def _list_ports() -> dict:
+        rows = []
+        for connection in psutil.net_connections(kind="inet"):
+            if connection.status != psutil.CONN_LISTEN and connection.type != 2:
+                continue
+            address = connection.laddr
+            if not address:
+                continue
+            process_name = None
+            if connection.pid:
+                try:
+                    process_name = psutil.Process(connection.pid).name()
+                except psutil.Error:
+                    pass
+            rows.append({
+                "protocol": "tcp" if connection.type == 1 else "udp",
+                "host": address.ip,
+                "port": address.port,
+                "pid": connection.pid,
+                "process": process_name,
+            })
+        rows.sort(key=lambda row: (row["port"], row["protocol"], row["host"]))
+        return {"ports": rows, "count": len(rows)}
+
+    def _start_job(self, params: dict) -> dict:
+        root = params.get("root", "workspace")
+        work_dir = self.guard.resolve(root, params.get("cwd", "") or ".")
+        command = params["command"]
+        if isinstance(command, str):
+            allowed, reason = audit_command(command)
+            if not allowed:
+                raise ValueError(f"Command rejected: {reason}")
+            shell = self.config.execution.default_shell
+            shell_name = Path(shell).name.lower()
+            if shell_name in {"cmd", "cmd.exe"}:
+                cmd = [shell, "/d", "/s", "/c", command]
+            elif shell_name in {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+                cmd = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
+            else:
+                cmd = [shell, "-lc", command]
+        elif isinstance(command, dict) and isinstance(command.get("executable"), str):
+            args = command.get("args", [])
+            if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
+                raise ValueError("command.args must be an array of strings")
+            cmd = [command["executable"], *args]
+        else:
+            raise ValueError("command must be a shell string or {executable, args}")
+
+        environment = self.process_tools._environment(work_dir, params.get("env"))
+        job_id = self.job_manager.start_job(
+            cmd, root=root, cwd=work_dir, env=environment,
+            timeout_sec=params.get("timeout_sec"),
+        )
+        return {"job_id": job_id, "status": JobStatus.QUEUED.value}
+
+
+def create_server(config: Config) -> Server:
+    bridge = WorkspaceBridgeServer(config)
+    server = Server("workspace-bridge")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return [Tool(**definition) for definition in TOOL_DEFINITIONS]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+        request_id = f"req_{uuid.uuid4().hex[:12]}"
+        result = bridge.dispatch(request_id, name, arguments or {})
+        return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2, default=str))]
+
+    return server
+
+
+class HealthMiddleware:
+    def __init__(self, app: Any, config: Config):
+        self.app = app
+        self.config = config
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path in {"/healthz", "/readyz"}:
+                body = b"ok" if path == "/healthz" else b"ready"
+                await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if path == "/.well-known/oauth-protected-resource/mcp":
+                body = json.dumps({
+                    "resource": f"http://{self.config.server.host}:{self.config.server.port}/mcp",
+                    "authorization_servers": [],
+                }).encode("utf-8")
+                await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app(scope, receive, send)
+
+
+async def serve(config: Config) -> None:
+    import uvicorn
+    from mcp.server.fastmcp.server import StreamableHTTPASGIApp
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+    mcp_server = create_server(config)
+    session_manager = StreamableHTTPSessionManager(app=mcp_server, json_response=True, stateless=True)
+    app = HealthMiddleware(StreamableHTTPASGIApp(session_manager), config)
+    uvicorn_config = uvicorn.Config(app, host=config.server.host, port=config.server.port, log_level=config.server.log_level)
+    uvicorn_server = uvicorn.Server(uvicorn_config)
+
+    Path(config.state.pid_file).write_text(str(os.getpid()), encoding="ascii")
+    logger.info("WorkspaceBridge listening on http://%s:%s/mcp", config.server.host, config.server.port)
+    try:
+        async with session_manager.run():
+            await uvicorn_server.serve()
+    finally:
+        try:
+            Path(config.state.pid_file).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def configure_logging(config: Config) -> None:
+    Path(config.state.log_dir).mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=getattr(logging, config.server.log_level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=[
+            logging.FileHandler(Path(config.state.log_dir) / "workspace-bridge.log", encoding="utf-8"),
+            logging.StreamHandler(sys.stderr),
+        ],
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="WorkspaceBridge MCP Server")
+    parser.add_argument("--config", default=os.environ.get("WORKSPACE_BRIDGE_CONFIG", "config/workspace-bridge.toml"))
+    parser.add_argument("--host")
+    parser.add_argument("--port", type=int)
+    arguments = parser.parse_args(argv)
+
+    config = load_config(arguments.config)
+    if arguments.host:
+        config.server.host = arguments.host
+    if arguments.port:
+        config.server.port = arguments.port
+    configure_logging(config)
+    asyncio.run(serve(config))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

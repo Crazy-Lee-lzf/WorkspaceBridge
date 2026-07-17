@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Runtime data
+logs/
+data/
+*.db
+*.sqlite*
+*.pid
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+config/local.toml
+config/*.local.toml
+*.key
+*.pem
+
+# Editor and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local-only project management documents
+project/
+
+# Temporary files
+*.tmp
+*.bak
+*.zip
+*.tar
+*.tar.gz
+
+
+# Imported migration baseline
+
+_import/
+
+
+# Invalid unexpanded Windows environment path
+%SystemDrive%/
