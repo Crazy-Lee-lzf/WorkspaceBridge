@@ -1,3 +1,4 @@
 @echo off
 call "%~dp0_tunnel-client.cmd" run
-exit /b
+set "ACTION_EXIT=%ERRORLEVEL%"
+exit /b %ACTION_EXIT%

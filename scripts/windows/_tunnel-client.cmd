@@ -46,12 +46,14 @@ if errorlevel 1 (
 
 if /i "%~1"=="doctor" (
   "%TUNNEL_CLIENT_EXE%" doctor --config "%TUNNEL_CONFIG%" --explain
-  exit /b
+  set "ACTION_EXIT=%ERRORLEVEL%"
+  exit /b %ACTION_EXIT%
 )
 
 if /i "%~1"=="run" (
   "%TUNNEL_CLIENT_EXE%" run --config "%TUNNEL_CONFIG%"
-  exit /b
+  set "ACTION_EXIT=%ERRORLEVEL%"
+  exit /b %ACTION_EXIT%
 )
 
 echo [ERROR] Unsupported action: %~1
