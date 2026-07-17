@@ -1,5 +1,7 @@
 # WorkspaceBridge 用户指南
 
+> **AI 生成项目：** 本项目主要由 AI 在人工需求指导与审核下生成。涉及安全、权限、Shell 或进程执行时，请在使用前自行审查源码与配置。
+
 WorkspaceBridge 让 ChatGPT 通过 MCP 操作本机指定开发目录。它只访问配置中明确声明的工作区根目录，不依赖 Git，也不会调用额外的编码 Agent。
 
 ## 文档

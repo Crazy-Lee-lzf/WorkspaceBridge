@@ -1,31 +1,35 @@
 # WorkspaceBridge
 
-WorkspaceBridge is a Windows-first MCP service that gives ChatGPT controlled access to an approved development workspace. It provides file editing, search, process execution, background jobs, optional Git inspection, archive handling, system inspection, and local audit records.
+> **AI 生成项目：** 本项目主要由 AI 在人工需求指导与审核下生成。涉及安全、权限、Shell 或进程执行时，请在使用前自行审查源码与配置。
 
-WorkspaceBridge runs directly on the machine that owns the workspace. It does not embed or invoke another coding agent, require a remote Worker gateway, or expose a public file-transfer service.
+**中文（默认）** | [English](README.en.md)
 
-## Features
+WorkspaceBridge 是一个 Windows 优先的 MCP 服务，用于让 ChatGPT 在明确批准的本地开发工作区内进行受控操作。它提供文件编辑、搜索、进程执行、后台任务、可选 Git 检查、压缩包处理、系统检查和本地审计记录。
 
-- Explicit workspace roots with path-escape protection
-- Atomic file writes, SHA-256 conflict checks, snapshots, recoverable deletion
-- Pure-Python unified diff application without external `patch.exe`
-- Cross-platform file discovery and text search with optional ripgrep acceleration
-- Windows-safe process execution, timeouts, and process-tree cleanup
-- Persistent background jobs with captured logs
-- Optional read-only Git status, diff, and history tools
-- ZIP, TAR, and TAR.GZ creation and safe extraction
-- Local SQLite audit records
-- Streamable HTTP MCP endpoint with health checks
-- `.cmd` management scripts with optional PowerShell fallback wrappers
+WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或调用其他编码 Agent，不依赖远程 Worker 网关，也不会公开公网文件传输服务。
 
-## Requirements
+## 功能
 
-- Windows 10 or Windows 11
-- Python 3.11 or newer
-- Git is optional
-- A supported MCP client
+- 显式配置工作区 Root，并阻止路径越界
+- 原子文件写入、SHA-256 冲突检测、写前快照和可恢复删除
+- 纯 Python unified diff 应用，不依赖外部 `patch.exe`
+- 跨平台文件发现与文本搜索，可选使用 ripgrep 加速
+- 适配 Windows 的进程执行、超时和进程树清理
+- 持久化后台任务与日志捕获
+- 可选的只读 Git 状态、差异和历史检查
+- ZIP、TAR、TAR.GZ 创建与安全解压
+- 本地 SQLite 审计记录
+- 带健康检查的 Streamable HTTP MCP 服务
+- 以 `.cmd` 为主的 Windows 管理脚本，并提供可选 PowerShell 备用包装
 
-## Quick start
+## 环境要求
+
+- Windows 10 或 Windows 11
+- Python 3.11 或更高版本
+- Git 可选
+- 支持 MCP 的客户端
+
+## 快速开始
 
 ```bat
 cd /d E:\codex\workspace-bridge
@@ -35,20 +39,20 @@ scripts\windows\start.cmd
 scripts\windows\status.cmd
 ```
 
-Default endpoints:
+默认地址：
 
 ```text
 MCP:    http://127.0.0.1:27677/mcp
 Health: http://127.0.0.1:27677/healthz
 ```
 
-Edit `config/workspace-bridge.toml` before use and restrict `[[roots]]` to directories ChatGPT is allowed to access.
+使用前请编辑 `config/workspace-bridge.toml`，只把确实允许 ChatGPT 访问的目录配置为 `[[roots]]`。
 
-ChatGPT cannot connect directly to a local MCP endpoint. Use Secure MCP Tunnel or another supported private MCP connection method; the local service itself can remain bound to `127.0.0.1`.
+ChatGPT 不能直接连接本机 `127.0.0.1` MCP 地址。可使用 Secure MCP Tunnel 或其他受支持的私有 MCP 连接方式，本地服务本身仍可保持只监听 `127.0.0.1`。
 
-## Recommended root layout
+## 推荐 Root 权限布局
 
-Use a read-only overview root for browsing and separate writable roots for active projects:
+建议使用一个只读总览 Root 浏览项目列表，再为允许修改的项目单独配置可写 Root：
 
 ```toml
 [[roots]]
@@ -66,13 +70,13 @@ allow_process = true
 allow_shell = true
 ```
 
-This lets ChatGPT inspect the project list under `E:\codex` while restricting writes and command execution to the explicitly approved test workspace. See [Workspace root configuration](docs/user/configuration.md#recommended-root-layout) for details.
+这样 ChatGPT 可以通过 `codex-overview` 查看 `E:\codex` 下的项目，但只有在明确选择 `test-workspace` 时才能写文件或执行命令。完整说明见 [工作区 Root 配置](docs/user/configuration.md#recommended-root-layout)。
 
-## Commands
+## 常用命令
 
 ```bat
-scripts\windows\run.cmd       rem foreground
-scripts\windows\start.cmd     rem detached background process
+scripts\windows\run.cmd       rem 前台运行
+scripts\windows\start.cmd     rem 后台启动
 scripts\windows\stop.cmd
 scripts\windows\restart.cmd
 scripts\windows\status.cmd
@@ -81,29 +85,29 @@ scripts\windows\doctor.cmd
 scripts\windows\uninstall.cmd
 ```
 
-PowerShell wrappers are available under `scripts/windows/fallback/`, but `.cmd` remains the primary interface.
+PowerShell 备用包装位于 `scripts/windows/fallback/`，正式主入口仍为 `.cmd`。
 
-## Documentation
+## 文档
 
-- [User guide](docs/user/README.md)
-- [Developer documentation](docs/developer/README.md)
-- [Security policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+- [用户指南](docs/user/README.md)
+- [开发文档](docs/developer/README.md)
+- [安全策略](SECURITY.md)
+- [贡献说明](CONTRIBUTING.md)
+- [变更记录](CHANGELOG.md)
 
-## Scope
+## 项目边界
 
-WorkspaceBridge intentionally does not include:
+WorkspaceBridge 明确不包含：
 
-- Embedded Claude Code, Codex, or other coding-agent execution
-- Remote Worker registration or task dispatch
-- Public HTTP upload/download endpoints
-- Automatic Git commit, push, force-push, or repository publication
+- 内嵌 Claude Code、Codex 或其他编码 Agent 执行
+- 远程 Worker 注册或任务派发
+- 公网 HTTP 上传/下载端点
+- 自动 Git commit、push、force-push 或仓库发布
 
-## Status
+## 当前状态
 
-The current release is an alpha baseline. Tool names and configuration are expected to remain compatible within the `0.1.x` series, but security-sensitive deployments should review configuration and source before use.
+当前版本是 Alpha 基线。`0.1.x` 系列内预计保持工具名称和配置兼容，但安全敏感场景仍应在使用前审查配置与源码。
 
-## License
+## 许可证
 
 MIT
