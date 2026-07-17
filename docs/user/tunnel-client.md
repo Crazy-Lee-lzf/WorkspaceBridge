@@ -85,3 +85,42 @@ Tunnel Client Admin UI: http://127.0.0.1:27690/ui
 ## ChatGPT 连接
 
 Tunnel Client 显示 Ready 后，在 ChatGPT 的开发者应用创建页面中选择 `Tunnel`，再选择或填写同一个 `tunnel_id`。
+
+## 可选代理配置
+
+Tunnel Client 没有 `proxy.enabled: false` 这一类布尔开关。官方语义是：代理字段不存在时关闭，存在时启用。
+
+只需要代理 OpenAI 控制面时，在 `control_plane` 下配置：
+
+```yaml
+control_plane:
+  base_url: https://api.openai.com
+  tunnel_id: tunnel_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  api_key: env:CONTROL_PLANE_API_KEY
+
+  # 默认关闭：保持注释或删除此字段
+  # http_proxy: http://127.0.0.1:7890
+```
+
+启用后改为：
+
+```yaml
+control_plane:
+  http_proxy: http://127.0.0.1:7890
+```
+
+优先使用 `control_plane.http_proxy`，不要为本项目直接使用全局 `http_proxy`。这样只有访问 OpenAI Tunnel 控制面的请求经过代理，本地 `http://127.0.0.1:27677/mcp` 仍保持直连。
+
+也可以完全不在 YAML 中写代理，而是在启动 Tunnel Client 的同一个 CMD 窗口设置官方环境变量：
+
+```bat
+set "CONTROL_PLANE_HTTP_PROXY=http://127.0.0.1:7890"
+```
+
+关闭代理：
+
+```bat
+set "CONTROL_PLANE_HTTP_PROXY="
+```
+
+不要在 YAML 中写 `http_proxy: env:CONTROL_PLANE_HTTP_PROXY` 并期待变量为空时自动关闭；字段存在但环境变量未设置时，Tunnel Client 会将配置判定为无效。

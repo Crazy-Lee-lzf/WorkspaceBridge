@@ -4,6 +4,9 @@ control_plane:
   base_url: https://api.openai.com
   tunnel_id: tunnel_REPLACE_WITH_YOUR_ID
   api_key: env:CONTROL_PLANE_API_KEY
+  # Optional OpenAI control-plane proxy. Disabled when this field is absent/commented.
+  # Enable only when direct access to api.openai.com is unavailable:
+  # http_proxy: http://127.0.0.1:7890
   max_inflight_requests: 20
   poll_timeout: 30000ms
   poll_deadline_guardrail: 5000ms
