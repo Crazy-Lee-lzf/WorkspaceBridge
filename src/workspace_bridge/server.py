@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import sqlite3
 import sys
 import time
 import uuid
@@ -20,6 +21,7 @@ from mcp.types import TextContent, Tool
 
 from .approvals import audit_command
 from .audit import AuditLogger
+from .batch import BatchExecutor
 from .config import Config, load_config
 from .jobs import JobManager
 from .schemas import ErrorCode, JobStatus
@@ -39,6 +41,7 @@ TOOL_DEFINITIONS = [
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
     {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
     {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_batch", "description": "Execute multiple existing WorkspaceBridge tools in one request without bypassing validation or audit.", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sequential", "parallel"], "default": "sequential"}, "stop_on_error": {"type": "boolean", "default": True}, "return_mode": {"type": "string", "enum": ["summary", "errors", "full"], "default": "summary"}, "operations": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object", "default": {}}}, "required": ["id", "tool"]}}}, "required": ["operations"]}},
 
     {"name": "wb_list_directory", "description": "List directory entries inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_entries": {"type": "integer"}}}},
     {"name": "wb_read_file", "description": "Read a text or binary file. Binary data is returned as hexadecimal text.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}}, "required": ["path"]}},
@@ -90,6 +93,12 @@ class WorkspaceBridgeServer:
             max_stderr=config.execution.max_stderr_chars,
             kill_tree=config.execution.kill_process_tree_on_timeout,
         )
+        self.batch_executor = BatchExecutor(
+            dispatch=self.dispatch,
+            allowed_tools=set(TOOL_NAMES) - {"wb_batch"},
+            max_parallel=config.execution.max_parallel_jobs,
+            max_output_chars=config.execution.max_stdout_chars,
+        )
 
     @staticmethod
     def _ok(operation: str, result: Any, request_id: str, duration_ms: int) -> dict:
@@ -132,6 +141,8 @@ class WorkspaceBridgeServer:
                 result = self._list_processes(params.get("limit", 50))
             elif tool_name == "wb_list_ports":
                 result = self._list_ports()
+            elif tool_name == "wb_batch":
+                result = self.batch_executor.execute(request_id, params)
             elif tool_name == "wb_list_directory":
                 result = self.file_tools.list_directory(request_id, root, params.get("path", ""), params.get("max_entries"))
             elif tool_name == "wb_read_file":
@@ -200,7 +211,7 @@ class WorkspaceBridgeServer:
                 or "not writable" in lowered
             ):
                 code = ErrorCode.PATH_NOT_ALLOWED
-            elif "not found" in lowered or "cannot stop job" in lowered:
+            elif "not found" in lowered or "does not exist" in lowered or "not a file" in lowered or "cannot stop job" in lowered:
                 code = ErrorCode.PATH_NOT_FOUND
             elif "too large" in lowered or "exceeds" in lowered:
                 code = ErrorCode.FILE_TOO_LARGE
@@ -237,6 +248,7 @@ class WorkspaceBridgeServer:
                 "max_timeout_sec": self.config.execution.max_timeout_sec,
                 "max_stdout_chars": self.config.execution.max_stdout_chars,
                 "max_parallel_jobs": self.config.execution.max_parallel_jobs,
+                "max_batch_operations": BatchExecutor.MAX_OPERATIONS,
                 "snapshot_before_write": self.config.policy.snapshot_before_write,
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
@@ -360,6 +372,38 @@ def create_server(config: Config) -> Server:
     return server
 
 
+def readiness_checks(config: Config) -> dict[str, bool]:
+    pid_file = Path(config.state.pid_file)
+    try:
+        pid_matches = int(pid_file.read_text(encoding="ascii").strip()) == os.getpid()
+    except (OSError, ValueError):
+        pid_matches = False
+
+    state_directories = (
+        Path(config.state.artifact_dir),
+        Path(config.state.trash_dir),
+        Path(config.state.job_dir),
+        Path(config.state.log_dir),
+    )
+    roots_ready = all(Path(root.path).is_dir() for root in config.roots)
+    state_ready = all(path.is_dir() for path in state_directories)
+    database_ready = False
+    database_path = Path(config.state.database)
+    if database_path.is_file():
+        try:
+            with sqlite3.connect(database_path, timeout=1) as connection:
+                connection.execute("SELECT 1").fetchone()
+            database_ready = True
+        except sqlite3.Error:
+            database_ready = False
+    return {
+        "pid_file": pid_matches,
+        "database": database_ready,
+        "state_directories": state_ready,
+        "roots": roots_ready,
+    }
+
+
 class HealthMiddleware:
     def __init__(self, app: Any, config: Config):
         self.app = app
@@ -368,9 +412,16 @@ class HealthMiddleware:
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path in {"/healthz", "/readyz"}:
-                body = b"ok" if path == "/healthz" else b"ready"
+            if path == "/healthz":
                 await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+                await send({"type": "http.response.body", "body": b"ok"})
+                return
+            if path == "/readyz":
+                checks = readiness_checks(self.config)
+                ready = all(checks.values())
+                body = b"ready" if ready else json.dumps({"ready": False, "checks": checks}).encode("utf-8")
+                content_type = b"text/plain; charset=utf-8" if ready else b"application/json; charset=utf-8"
+                await send({"type": "http.response.start", "status": 200 if ready else 503, "headers": [(b"content-type", content_type)]})
                 await send({"type": "http.response.body", "body": body})
                 return
             if path == "/.well-known/oauth-protected-resource/mcp":

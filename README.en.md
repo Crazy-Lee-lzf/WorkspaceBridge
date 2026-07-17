@@ -18,6 +18,7 @@ The Chinese README is the default project overview. This English version is prov
 - Cross-platform file discovery and text search with optional ripgrep acceleration
 - Windows-safe process execution, timeouts, and process-tree cleanup
 - Persistent background jobs with captured logs
+- Server-side `wb_batch` execution to reduce MCP round trips in multi-step workflows
 - Optional read-only Git status, diff, and history tools
 - ZIP, TAR, and TAR.GZ creation and safe extraction
 - Local SQLite audit records
@@ -39,6 +40,7 @@ scripts\windows\install.cmd
 scripts\windows\doctor.cmd
 scripts\windows\start.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 ```
 
 Default endpoints:
@@ -46,6 +48,7 @@ Default endpoints:
 ```text
 MCP:    http://127.0.0.1:27677/mcp
 Health: http://127.0.0.1:27677/healthz
+Ready:  http://127.0.0.1:27677/readyz
 ```
 
 Edit `config/workspace-bridge.toml` before use and restrict `[[roots]]` to directories ChatGPT is explicitly allowed to access.
@@ -82,6 +85,7 @@ scripts\windows\start.cmd     rem detached background process
 scripts\windows\stop.cmd
 scripts\windows\restart.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 scripts\windows\logs.cmd
 scripts\windows\doctor.cmd
 scripts\windows\uninstall.cmd

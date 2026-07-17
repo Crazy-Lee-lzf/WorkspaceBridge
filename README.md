@@ -16,6 +16,7 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 - 跨平台文件发现与文本搜索，可选使用 ripgrep 加速
 - 适配 Windows 的进程执行、超时和进程树清理
 - 持久化后台任务与日志捕获
+- 服务端 `wb_batch` 批处理，减少连续工作流的 MCP 往返次数
 - 可选的只读 Git 状态、差异和历史检查
 - ZIP、TAR、TAR.GZ 创建与安全解压
 - 本地 SQLite 审计记录
@@ -37,6 +38,7 @@ scripts\windows\install.cmd
 scripts\windows\doctor.cmd
 scripts\windows\start.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 ```
 
 默认地址：
@@ -44,6 +46,7 @@ scripts\windows\status.cmd
 ```text
 MCP:    http://127.0.0.1:27677/mcp
 Health: http://127.0.0.1:27677/healthz
+Ready:  http://127.0.0.1:27677/readyz
 ```
 
 使用前请编辑 `config/workspace-bridge.toml`，只把确实允许 ChatGPT 访问的目录配置为 `[[roots]]`。
@@ -80,6 +83,7 @@ scripts\windows\start.cmd     rem 后台启动
 scripts\windows\stop.cmd
 scripts\windows\restart.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 scripts\windows\logs.cmd
 scripts\windows\doctor.cmd
 scripts\windows\uninstall.cmd

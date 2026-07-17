@@ -19,6 +19,7 @@ WorkspaceBridge 让 ChatGPT 通过 MCP 操作本机指定开发目录。它只�
 ```text
 MCP:           http://127.0.0.1:27677/mcp
 Health:        http://127.0.0.1:27677/healthz
+Ready:         http://127.0.0.1:27677/readyz
 Tunnel Health: http://127.0.0.1:27690/healthz
 Tunnel UI:     http://127.0.0.1:27690/ui
 ```

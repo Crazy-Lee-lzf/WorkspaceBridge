@@ -13,11 +13,12 @@ scripts\windows\run.cmd
 ```bat
 scripts\windows\start.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 scripts\windows\stop.cmd
 scripts\windows\restart.cmd
 ```
 
-后台模式会写入 PID 文件，并通过 `/healthz` 验证实际服务状态。
+后台模式会写入 PID 文件。启动、停止和状态检查会核对 PID 对应的命令行与配置文件，避免因 PID 复用误操作其他进程；`health.cmd` 同时检查进程身份、`/healthz` 和 `/readyz`。
 
 ## 查看日志
 
@@ -41,7 +42,7 @@ data\logs\launcher.log
 scripts\windows\doctor.cmd
 ```
 
-诊断内容包括 Python、依赖、工作区、默认 Shell、Git 和 MCP 端口。
+诊断内容包括 Python、依赖、工作区、默认 Shell、Git、MCP 端口，以及运行中实例的健康和就绪端点。
 
 ## 卸载环境
 

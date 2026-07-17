@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 28 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 29 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -9,6 +9,29 @@ WorkspaceBridge 当前公开 28 个 `wb_*` 工具。
 - `wb_get_disk_usage`
 - `wb_list_processes`
 - `wb_list_ports`
+
+## 批处理
+
+- `wb_batch`
+
+`wb_batch` 在一次 MCP 请求中执行最多 20 个现有工具。每个子操作仍独立执行原工具的参数校验、Root 权限检查、超时和审计，不会获得额外权限。
+
+```json
+{
+  "mode": "sequential",
+  "stop_on_error": true,
+  "return_mode": "summary",
+  "operations": [
+    {
+      "id": "status",
+      "tool": "wb_git_status",
+      "arguments": {"root": "test-workspace", "path": ""}
+    }
+  ]
+}
+```
+
+顺序模式支持失败后停止；并行模式要求 `stop_on_error=false`，首版只允许无副作用的只读工具。禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。
 
 ## 文件操作
 
