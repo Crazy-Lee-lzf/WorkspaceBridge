@@ -13,8 +13,15 @@ log_dir = "../data/logs"
 pid_file = "../data/workspace-bridge.pid"
 
 [[roots]]
-name = "workspace"
+name = "codex-overview"
 path = 'E:\codex'
+permission = "read-only"
+allow_process = false
+allow_shell = false
+
+[[roots]]
+name = "test-workspace"
+path = 'E:\codex\workspacebridge-test'
 permission = "read-write"
 allow_process = true
 allow_shell = true

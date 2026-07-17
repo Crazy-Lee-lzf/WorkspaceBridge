@@ -46,6 +46,28 @@ Edit `config/workspace-bridge.toml` before use and restrict `[[roots]]` to direc
 
 ChatGPT cannot connect directly to a local MCP endpoint. Use Secure MCP Tunnel or another supported private MCP connection method; the local service itself can remain bound to `127.0.0.1`.
 
+## Recommended root layout
+
+Use a read-only overview root for browsing and separate writable roots for active projects:
+
+```toml
+[[roots]]
+name = "codex-overview"
+path = 'E:\codex'
+permission = "read-only"
+allow_process = false
+allow_shell = false
+
+[[roots]]
+name = "test-workspace"
+path = 'E:\codex\workspacebridge-test'
+permission = "read-write"
+allow_process = true
+allow_shell = true
+```
+
+This lets ChatGPT inspect the project list under `E:\codex` while restricting writes and command execution to the explicitly approved test workspace. See [Workspace root configuration](docs/user/configuration.md#recommended-root-layout) for details.
+
 ## Commands
 
 ```bat
