@@ -194,7 +194,11 @@ class WorkspaceBridgeServer:
             lowered = message.lower()
             if "escape" in lowered or "traversal" in lowered:
                 code = ErrorCode.PATH_ESCAPE
-            elif "unknown root" in lowered or "not allowed" in lowered:
+            elif (
+                "unknown root" in lowered
+                or "not allowed" in lowered
+                or "not writable" in lowered
+            ):
                 code = ErrorCode.PATH_NOT_ALLOWED
             elif "not found" in lowered or "cannot stop job" in lowered:
                 code = ErrorCode.PATH_NOT_FOUND

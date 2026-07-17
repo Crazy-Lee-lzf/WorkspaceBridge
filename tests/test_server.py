@@ -15,3 +15,15 @@ def test_capabilities_are_local_only(config) -> None:
 
 def test_mcp_server_can_be_created(config) -> None:
     assert create_server(config) is not None
+
+def test_read_only_root_write_returns_path_not_allowed(config) -> None:
+    config.roots[0].permission = "read-only"
+    server = WorkspaceBridgeServer(config)
+    response = server.dispatch(
+        "req_read_only",
+        "wb_write_file",
+        {"root": "workspace", "path": "blocked.txt", "content": "blocked"},
+    )
+    assert response["ok"] is False
+    assert response["errors"][0]["code"] == "PATH_NOT_ALLOWED"
+
