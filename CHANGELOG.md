@@ -2,6 +2,14 @@
 
 All notable changes to WorkspaceBridge are documented here.
 
+## Unreleased
+
+### Added
+
+- Secure MCP Tunnel YAML configuration template and ignored local configuration
+- Windows Tunnel Client doctor, run, status, and local UI scripts
+- User documentation for Tunnel ID and Runtime API Key setup
+
 ## [0.1.0] - 2026-07-17
 
 ### Added

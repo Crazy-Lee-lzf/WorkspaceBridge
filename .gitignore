@@ -29,8 +29,12 @@ data/
 !.env.example
 config/local.toml
 config/*.local.toml
+config/tunnel-client.local.yaml
 *.key
 *.pem
+
+# Local tunnel binary
+tools/tunnel-client.exe
 
 # Editor and OS
 .vscode/
@@ -41,18 +45,15 @@ Thumbs.db
 # Local-only project management documents
 project/
 
+# Imported migration baseline
+_import/
+
+# Invalid unexpanded Windows environment path
+%SystemDrive%/
+
 # Temporary files
 *.tmp
 *.bak
 *.zip
 *.tar
 *.tar.gz
-
-
-# Imported migration baseline
-
-_import/
-
-
-# Invalid unexpanded Windows environment path
-%SystemDrive%/

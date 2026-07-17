@@ -1,0 +1,32 @@
+config_version: 1
+
+control_plane:
+  base_url: https://api.openai.com
+  tunnel_id: tunnel_REPLACE_WITH_YOUR_ID
+  api_key: env:CONTROL_PLANE_API_KEY
+  max_inflight_requests: 20
+  poll_timeout: 30000ms
+  poll_deadline_guardrail: 5000ms
+
+log:
+  level: info
+  format: json
+  file: E:/codex/workspace-bridge/data/logs/tunnel-client.ndjson
+
+health:
+  listen_addr: 127.0.0.1:27690
+  url_file: E:/codex/workspace-bridge/data/tunnel-client-health.url
+
+admin_ui:
+  open_browser: false
+  log_buffer_events: 1000
+
+process:
+  pid_file: E:/codex/workspace-bridge/data/tunnel-client.pid
+
+mcp:
+  server_urls:
+    - channel: main
+      url: http://127.0.0.1:27677/mcp
+  connection_max_ttl: 10m
+  max_concurrent_requests: 10
