@@ -20,6 +20,7 @@ The Chinese README is the default project overview. This English version is prov
 - Persistent background jobs with captured logs
 - Server-side `wb_batch` execution to reduce MCP round trips in multi-step workflows
 - Multi-file and line-range reads with bounded aggregate output
+- Compact `full`, `summary`, `tail`, and `errors` modes for process, search, project inspection, and Git diff output
 - Optional read-only Git status, diff, and history tools
 - ZIP, TAR, and TAR.GZ creation and safe extraction
 - Local SQLite audit records

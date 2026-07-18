@@ -79,13 +79,42 @@ WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
 
 写入采用临时文件加原子替换。已有文件可在写入时提供 `expected_sha256`，防止基于旧内容覆盖新的修改。
 
+## 紧凑输出模式
+
+以下高输出工具支持统一的 `return_mode`：
+
+- `wb_run_process`
+- `wb_run_shell`
+- `wb_search_text`
+- `wb_inspect_project`
+- `wb_git_diff`
+
+为保持兼容性，默认值仍为 `full`：
+
+- `full`：返回当前工具的完整主体内容，但仍受全局输出上限约束；
+- `summary`：省略大段正文，只返回状态、数量、行数、字符数、最后一条有效输出等摘要；
+- `tail`：仅返回输出尾部，适合编译、测试、日志和大型 Diff；
+- `errors`：进程失败时返回 stdout/stderr 尾部；成功的只读工具只返回元数据。真正的工具调用失败仍通过外层 `errors` 数组返回。
+
+```json
+{
+  "root": "test-workspace",
+  "executable": "python",
+  "args": ["-m", "pytest", "-q"],
+  "return_mode": "tail",
+  "tail_chars": 4000
+}
+```
+
+进程、Shell 和 Git Diff 使用 `tail_chars`；文本搜索使用 `tail_results`；项目检查使用 `preview_chars`。所有限制都由服务端再次校验，不能超过配置允许的最大输出。
+
 ## 搜索和项目检查
 
 - `wb_find_files`
 - `wb_search_text`
 - `wb_inspect_project`
 
-文本搜索优先使用 ripgrep；未安装 ripgrep 时自动使用 Python 实现。
+文本搜索优先使用 ripgrep；未安装 ripgrep 时自动使用 Python 实现。`summary` 模式会按文件汇总匹配数量；`tail` 模式只返回最后若干条匹配。项目检查的 `summary` 模式只返回 README、CLAUDE.md 和 AGENTS.md 是否存在及字符数，`tail` 模式返回这些预览的尾部。
 
 ## 命令和任务
 
@@ -96,7 +125,7 @@ WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
 - `wb_read_job_log`
 - `wb_stop_job`
 
-能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。
+能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。进程结果始终提供退出码、耗时、超时状态、stdout/stderr 字符数与行数以及最后一条有效输出；选择紧凑模式时不需要先返回完整日志。
 
 ## Git 读取
 
@@ -104,7 +133,7 @@ WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
 - `wb_git_diff`
 - `wb_git_log`
 
-非 Git 工作区仍可正常使用其他工具。
+非 Git 工作区仍可正常使用其他工具。`wb_git_diff` 的摘要包含是否有变化、文件数、新增行、删除行、总字符数和总行数；`tail` 模式只返回 Diff 尾部。
 
 ## 压缩包
 

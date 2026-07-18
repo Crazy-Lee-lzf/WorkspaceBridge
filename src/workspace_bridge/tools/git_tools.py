@@ -8,6 +8,7 @@ from typing import Optional
 
 from ..audit import AuditLogger
 from ..config import Config
+from ..output import DEFAULT_TAIL_CHARS, tail_text, validate_positive_limit, validate_return_mode
 from ..security.guards import PathGuard
 
 
@@ -67,7 +68,13 @@ class GitTools:
         }
 
     def git_diff(self, request_id: str, root: str, path: str = "",
-                 staged: bool = False, file_path: Optional[str] = None) -> dict:
+                 staged: bool = False, file_path: Optional[str] = None,
+                 return_mode: str = "full",
+                 tail_chars: int = DEFAULT_TAIL_CHARS) -> dict:
+        mode = validate_return_mode(return_mode)
+        limit = validate_positive_limit(
+            tail_chars, "tail_chars", self.config.execution.max_stdout_chars
+        )
         self._check_enabled()
         repo = self._find_git_root(root, path)
         cmd = ["git", "-C", repo, "diff"]
@@ -85,17 +92,37 @@ class GitTools:
             raise ValueError("Git diff timed out")
 
         diff_text = proc.stdout
-        truncated = len(diff_text) > 50000
-        if truncated:
-            diff_text = diff_text[:50000] + "\n...[truncated]"
+        files_changed = sum(line.startswith("diff --git ") for line in diff_text.splitlines())
+        insertions = sum(
+            line.startswith("+") and not line.startswith("+++")
+            for line in diff_text.splitlines()
+        )
+        deletions = sum(
+            line.startswith("-") and not line.startswith("---")
+            for line in diff_text.splitlines()
+        )
+        if mode == "full":
+            returned_diff = diff_text[: self.config.execution.max_stdout_chars]
+        elif mode == "tail":
+            returned_diff = tail_text(diff_text, limit)
+        else:
+            returned_diff = ""
 
         self.audit.log_tool_call(request_id, "wb_git_diff", root=root,
                                  relative_path=path, risk_level="low")
         return {
             "repository": repo,
             "staged": staged,
-            "diff": diff_text,
-            "truncated": truncated,
+            "return_mode": mode,
+            "has_changes": bool(diff_text),
+            "files_changed": files_changed,
+            "insertions": insertions,
+            "deletions": deletions,
+            "diff_chars": len(diff_text),
+            "diff_lines": len(diff_text.splitlines()),
+            "diff": returned_diff,
+            "returned_chars": len(returned_diff),
+            "truncated": len(returned_diff) < len(diff_text),
         }
 
     def git_log(self, request_id: str, root: str, path: str = "",

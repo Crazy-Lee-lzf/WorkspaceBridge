@@ -1,3 +1,5 @@
+import sys
+
 from workspace_bridge.server import TOOL_NAMES, WorkspaceBridgeServer, create_server
 
 
@@ -9,6 +11,17 @@ def test_capabilities_are_local_only(config) -> None:
     assert result["remote_workers"] is False
     assert result["agent_execution"] is False
     assert result["public_file_transfer"] is False
+    assert result["compact_output"] == {
+        "return_modes": ["full", "summary", "tail", "errors"],
+        "default": "full",
+        "tools": [
+            "wb_run_process",
+            "wb_run_shell",
+            "wb_search_text",
+            "wb_inspect_project",
+            "wb_git_diff",
+        ],
+    }
     assert all(name.startswith("wb_") for name in result["tools"])
     assert not any("agent" in name or "worker" in name for name in TOOL_NAMES)
 
@@ -53,3 +66,33 @@ c
     assert ranged["ok"] is True
     assert ranged["result"]["content"].replace("\r\n", "\n") == "b\n"
     assert server._capabilities()["limits"]["max_read_files"] == 10
+
+
+def test_compact_process_dispatch_and_invalid_mode(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    summary = server.dispatch(
+        "req_compact",
+        "wb_run_process",
+        {
+            "root": "workspace",
+            "executable": sys.executable,
+            "args": ["-c", "print('compact-value')"],
+            "return_mode": "summary",
+        },
+    )
+    invalid = server.dispatch(
+        "req_invalid_compact",
+        "wb_run_process",
+        {
+            "root": "workspace",
+            "executable": sys.executable,
+            "args": ["-c", "print('should-not-run')"],
+            "return_mode": "invalid",
+        },
+    )
+
+    assert summary["ok"] is True
+    assert summary["result"]["stdout"] == ""
+    assert summary["result"]["last_stdout_line"] == "compact-value"
+    assert invalid["ok"] is False
+    assert invalid["errors"][0]["code"] == "INVALID_PARAMS"

@@ -15,7 +15,13 @@ from ..approvals import audit_command, summarize_command
 from ..audit import AuditLogger
 from ..config import Config
 from ..environment import normalized_environment
-from ..schemas import ErrorCode, ProcessResult
+from ..output import (
+    DEFAULT_TAIL_CHARS,
+    format_process_output,
+    validate_positive_limit,
+    validate_return_mode,
+)
+from ..schemas import ErrorCode
 from ..security.guards import PathGuard
 
 _SENSITIVE_ENV_MARKERS = ("PASSWORD", "SECRET", "TOKEN", "AUTH", "PRIVATE_KEY", "SSH_")
@@ -88,7 +94,17 @@ class ProcessTools:
         return {"start_new_session": True}
 
     def _run(self, request_id: str, tool_name: str, cmd: list[str], root: str,
-             cwd: str, timeout_sec: int, env: Optional[dict], risk: str) -> dict:
+             cwd: str, timeout_sec: int, env: Optional[dict], risk: str,
+             return_mode: str, tail_chars: int) -> dict:
+        validate_return_mode(return_mode)
+        validate_positive_limit(
+            tail_chars,
+            "tail_chars",
+            max(
+                self.config.execution.max_stdout_chars,
+                self.config.execution.max_stderr_chars,
+            ),
+        )
         root_cfg = self.config.get_root_by_name(root)
         if root_cfg is None:
             raise ValueError(f"Unknown root: {root}")
@@ -128,20 +144,21 @@ class ProcessTools:
                 command_summary=command_summary, risk_level=risk, exit_code=-1,
                 duration_ms=duration_ms, error_code=ErrorCode.PROCESS_ERROR.value,
             )
-            return ProcessResult(
-                exit_code=-1, stdout="", stderr=f"Process error: {exc}",
+            return format_process_output(
+                exit_code=-1,
+                stdout="",
+                stderr=f"Process error: {exc}",
                 duration_ms=duration_ms,
-            ).model_dump()
+                timed_out=False,
+                return_mode=return_mode,
+                tail_chars=tail_chars,
+                max_stdout_chars=self.config.execution.max_stdout_chars,
+                max_stderr_chars=self.config.execution.max_stderr_chars,
+            )
 
         duration_ms = int((time.time() - start) * 1000)
         stdout_text = _decode_output(stdout_data)
         stderr_text = _decode_output(stderr_data)
-        stdout_truncated = len(stdout_text) > self.config.execution.max_stdout_chars
-        stderr_truncated = len(stderr_text) > self.config.execution.max_stderr_chars
-        if stdout_truncated:
-            stdout_text = stdout_text[: self.config.execution.max_stdout_chars] + "\n...[truncated]"
-        if stderr_truncated:
-            stderr_text = stderr_text[: self.config.execution.max_stderr_chars] + "\n...[truncated]"
         if timed_out:
             stderr_text = (stderr_text + "\n" if stderr_text else "") + f"Process timed out after {timeout}s"
 
@@ -151,18 +168,22 @@ class ProcessTools:
             duration_ms=duration_ms,
             error_code=ErrorCode.TIMEOUT.value if timed_out else None,
         )
-        return ProcessResult(
+        return format_process_output(
             exit_code=exit_code,
             stdout=stdout_text,
             stderr=stderr_text,
-            stdout_truncated=stdout_truncated,
-            stderr_truncated=stderr_truncated,
             duration_ms=duration_ms,
-        ).model_dump()
+            timed_out=timed_out,
+            return_mode=return_mode,
+            tail_chars=tail_chars,
+            max_stdout_chars=self.config.execution.max_stdout_chars,
+            max_stderr_chars=self.config.execution.max_stderr_chars,
+        )
 
     def run_process(self, request_id: str, executable: str, args: list[str],
                     root: str = "workspace", cwd: str = "", timeout_sec: int = 120,
-                    env: Optional[dict] = None) -> dict:
+                    env: Optional[dict] = None, return_mode: str = "full",
+                    tail_chars: int = DEFAULT_TAIL_CHARS) -> dict:
         executable_name = Path(executable).name.lower()
         risk = "medium" if executable_name in {
             "python", "python.exe", "python3", "node", "node.exe", "cmd.exe",
@@ -170,11 +191,13 @@ class ProcessTools:
         } else "low"
         return self._run(
             request_id, "wb_run_process", [executable, *args], root, cwd,
-            timeout_sec, env, risk,
+            timeout_sec, env, risk, return_mode, tail_chars,
         )
 
     def run_shell(self, request_id: str, command: str, root: str = "workspace",
-                  cwd: str = "", timeout_sec: int = 120) -> dict:
+                  cwd: str = "", timeout_sec: int = 120,
+                  return_mode: str = "full",
+                  tail_chars: int = DEFAULT_TAIL_CHARS) -> dict:
         if not self.config.policy.shell_enabled:
             raise ValueError("Shell execution is disabled in configuration")
         root_cfg = self.config.get_root_by_name(root)
@@ -202,4 +225,5 @@ class ProcessTools:
             cmd = [shell, "-lc", command]
         return self._run(
             request_id, "wb_run_shell", cmd, root, cwd, timeout_sec, None, "high",
+            return_mode, tail_chars,
         )

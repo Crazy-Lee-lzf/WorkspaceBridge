@@ -11,6 +11,13 @@ from pathlib import Path
 
 from ..audit import AuditLogger
 from ..config import Config
+from ..output import (
+    DEFAULT_PREVIEW_CHARS,
+    DEFAULT_TAIL_RESULTS,
+    tail_text,
+    validate_positive_limit,
+    validate_return_mode,
+)
 from ..security.guards import PathGuard
 
 _SKIP_DIRECTORIES = {
@@ -109,7 +116,11 @@ class SearchTools:
         path: str = "",
         max_results: int = 100,
         case_sensitive: bool = False,
+        return_mode: str = "full",
+        tail_results: int = DEFAULT_TAIL_RESULTS,
     ) -> dict:
+        validate_return_mode(return_mode)
+        validate_positive_limit(tail_results, "tail_results", 5000)
         real = self.guard.resolve(root, path)
         if not os.path.exists(real):
             raise ValueError(f"Path not found: {path}")
@@ -141,15 +152,48 @@ class SearchTools:
             relative_path=path,
             risk_level="low",
         )
-        return {
-            "root": root,
-            "path": path,
-            "query": query,
-            "results": results,
-            "count": len(results),
-            "truncated": truncated,
-            "tool": tool,
-        }
+        return self._format_search_result(
+            {
+                "root": root,
+                "path": path,
+                "query": query,
+                "results": results,
+                "count": len(results),
+                "truncated": truncated,
+                "tool": tool,
+            },
+            return_mode,
+            tail_results,
+        )
+
+    @staticmethod
+    def _format_search_result(result: dict, return_mode: str, tail_results: int) -> dict:
+        mode = validate_return_mode(return_mode)
+        limit = validate_positive_limit(tail_results, "tail_results", 5000)
+        matches = result.pop("results")
+        file_counts: dict[str, int] = {}
+        for match in matches:
+            file_name = str(match.get("file", ""))
+            file_counts[file_name] = file_counts.get(file_name, 0) + 1
+        result["return_mode"] = mode
+        result["matched_files"] = len(file_counts)
+        if mode != "full":
+            result["file_counts"] = [
+                {"file": file_name, "matches": count}
+                for file_name, count in sorted(
+                    file_counts.items(), key=lambda item: (-item[1], item[0])
+                )[:50]
+            ]
+        if mode == "full":
+            returned = matches
+        elif mode == "tail":
+            returned = matches[-limit:]
+        else:
+            returned = []
+        result["results"] = returned
+        result["returned_count"] = len(returned)
+        result["omitted_count"] = len(matches) - len(returned)
+        return result
 
     @staticmethod
     def _search_with_ripgrep(
@@ -270,7 +314,11 @@ class SearchTools:
                 if file_path.suffix.lower() in _TEXT_EXTENSIONS or file_path.suffix == "":
                     yield file_path
 
-    def inspect_project(self, request_id: str, root: str, path: str = "") -> dict:
+    def inspect_project(self, request_id: str, root: str, path: str = "",
+                        return_mode: str = "full",
+                        preview_chars: int = DEFAULT_PREVIEW_CHARS) -> dict:
+        validate_return_mode(return_mode)
+        validate_positive_limit(preview_chars, "preview_chars", 2000)
         real = self.guard.resolve(root, path)
         if not os.path.isdir(real):
             raise ValueError(f"Not a directory: {path}")
@@ -341,6 +389,31 @@ class SearchTools:
             relative_path=path,
             risk_level="low",
         )
+        return self._format_project_result(result, return_mode, preview_chars)
+
+    @staticmethod
+    def _format_project_result(result: dict, return_mode: str, preview_chars: int) -> dict:
+        mode = validate_return_mode(return_mode)
+        limit = validate_positive_limit(preview_chars, "preview_chars", 2000)
+        previews = {
+            "readme": result.pop("readme"),
+            "claude_md": result.pop("claude_md"),
+            "agents_md": result.pop("agents_md"),
+        }
+        result["return_mode"] = mode
+        result["documents"] = {
+            name: {"present": content is not None, "chars": len(content or "")}
+            for name, content in previews.items()
+        }
+        if mode == "full":
+            result.update(previews)
+        elif mode == "tail":
+            result.update(
+                {
+                    name: tail_text(content, limit) if content is not None else None
+                    for name, content in previews.items()
+                }
+            )
         return result
 
     @staticmethod

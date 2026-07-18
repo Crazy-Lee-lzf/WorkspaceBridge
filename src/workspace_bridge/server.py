@@ -24,6 +24,7 @@ from .audit import AuditLogger
 from .batch import BatchExecutor
 from .config import Config, load_config
 from .jobs import JobManager
+from .output import RETURN_MODES
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
 from .tools.archive import ArchiveTools
@@ -55,18 +56,18 @@ TOOL_DEFINITIONS = [
     {"name": "wb_restore_deleted", "description": "Restore a path previously moved to WorkspaceBridge trash.", "inputSchema": {"type": "object", "properties": {"original_path": {"type": "string"}}, "required": ["original_path"]}},
 
     {"name": "wb_find_files", "description": "Find files and directories by name pattern.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "pattern": {"type": "string", "default": "*"}, "path": {"type": "string", "default": ""}, "max_results": {"type": "integer", "default": 200}}}},
-    {"name": "wb_search_text", "description": "Search text in files, using ripgrep when available and a Python fallback otherwise.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "query": {"type": "string"}, "path": {"type": "string", "default": ""}, "max_results": {"type": "integer", "default": 100}, "case_sensitive": {"type": "boolean", "default": False}}, "required": ["query"]}},
-    {"name": "wb_inspect_project", "description": "Inspect a project directory, including structure, languages, build files, README, and optional Git status.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}}}},
+    {"name": "wb_search_text", "description": "Search text with optional compact summary or tail output.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "query": {"type": "string"}, "path": {"type": "string", "default": ""}, "max_results": {"type": "integer", "default": 100}, "case_sensitive": {"type": "boolean", "default": False}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "tail_results": {"type": "integer", "minimum": 1, "default": 20}}, "required": ["query"]}},
+    {"name": "wb_inspect_project", "description": "Inspect a project with optional compact document previews.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "preview_chars": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 1000}}}},
 
-    {"name": "wb_run_process", "description": "Run an executable with an explicit argument array and a timeout.", "inputSchema": {"type": "object", "properties": {"executable": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}, "default": []}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}, "env": {"type": "object"}}, "required": ["executable"]}},
-    {"name": "wb_run_shell", "description": "Run an audited shell command inside an allowed root.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}}, "required": ["command"]}},
+    {"name": "wb_run_process", "description": "Run an executable with full, summary, tail, or errors-only output.", "inputSchema": {"type": "object", "properties": {"executable": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}, "default": []}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}, "env": {"type": "object"}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}}, "required": ["executable"]}},
+    {"name": "wb_run_shell", "description": "Run an audited shell command with compact output options.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}}, "required": ["command"]}},
     {"name": "wb_start_job", "description": "Start a long-running background job. Command may be a shell string or an object with executable and args.", "inputSchema": {"type": "object", "properties": {"command": {}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer"}, "env": {"type": "object"}}, "required": ["command"]}},
     {"name": "wb_get_job_status", "description": "Get background job status.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
     {"name": "wb_read_job_log", "description": "Read captured stdout and stderr for a background job.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
     {"name": "wb_stop_job", "description": "Stop a queued or running background job and its process tree.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
 
     {"name": "wb_git_status", "description": "Read Git working-tree status. The path may be inside a repository.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}}}},
-    {"name": "wb_git_diff", "description": "Read staged or unstaged Git diff.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "staged": {"type": "boolean", "default": False}, "file_path": {"type": "string"}}}},
+    {"name": "wb_git_diff", "description": "Read Git diff with full, summary, tail, or errors-only output.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "staged": {"type": "boolean", "default": False}, "file_path": {"type": "string"}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}}}},
     {"name": "wb_git_log", "description": "Read recent Git commit history.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_count": {"type": "integer", "default": 20}}}},
 
     {"name": "wb_create_archive", "description": "Create a ZIP, TAR, or TAR.GZ artifact from workspace paths.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "paths": {"type": "array", "items": {"type": "string"}}, "format": {"type": "string", "enum": ["zip", "tar", "tar.gz"], "default": "zip"}, "archive_name": {"type": "string"}}, "required": ["paths"]}},
@@ -168,13 +169,13 @@ class WorkspaceBridgeServer:
             elif tool_name == "wb_find_files":
                 result = self.search_tools.find_files(request_id, root, params.get("pattern", "*"), params.get("path", ""), params.get("max_results", 200))
             elif tool_name == "wb_search_text":
-                result = self.search_tools.search_text(request_id, root, params["query"], params.get("path", ""), params.get("max_results", 100), params.get("case_sensitive", False))
+                result = self.search_tools.search_text(request_id, root, params["query"], params.get("path", ""), params.get("max_results", 100), params.get("case_sensitive", False), params.get("return_mode", "full"), params.get("tail_results", 20))
             elif tool_name == "wb_inspect_project":
-                result = self.search_tools.inspect_project(request_id, root, params.get("path", ""))
+                result = self.search_tools.inspect_project(request_id, root, params.get("path", ""), params.get("return_mode", "full"), params.get("preview_chars", 1000))
             elif tool_name == "wb_run_process":
-                result = self.process_tools.run_process(request_id, params["executable"], params.get("args", []), root, params.get("cwd", ""), params.get("timeout_sec", 120), params.get("env"))
+                result = self.process_tools.run_process(request_id, params["executable"], params.get("args", []), root, params.get("cwd", ""), params.get("timeout_sec", 120), params.get("env"), params.get("return_mode", "full"), params.get("tail_chars", 4000))
             elif tool_name == "wb_run_shell":
-                result = self.process_tools.run_shell(request_id, params["command"], root, params.get("cwd", ""), params.get("timeout_sec", 120))
+                result = self.process_tools.run_shell(request_id, params["command"], root, params.get("cwd", ""), params.get("timeout_sec", 120), params.get("return_mode", "full"), params.get("tail_chars", 4000))
             elif tool_name == "wb_start_job":
                 result = self._start_job(params)
             elif tool_name == "wb_get_job_status":
@@ -193,7 +194,7 @@ class WorkspaceBridgeServer:
             elif tool_name == "wb_git_status":
                 result = self.git_tools.git_status(request_id, root, params.get("path", ""))
             elif tool_name == "wb_git_diff":
-                result = self.git_tools.git_diff(request_id, root, params.get("path", ""), params.get("staged", False), params.get("file_path"))
+                result = self.git_tools.git_diff(request_id, root, params.get("path", ""), params.get("staged", False), params.get("file_path"), params.get("return_mode", "full"), params.get("tail_chars", 4000))
             elif tool_name == "wb_git_log":
                 result = self.git_tools.git_log(request_id, root, params.get("path", ""), params.get("max_count", 20))
             elif tool_name == "wb_create_archive":
@@ -245,6 +246,17 @@ class WorkspaceBridgeServer:
             "remote_workers": False,
             "agent_execution": False,
             "public_file_transfer": False,
+            "compact_output": {
+                "return_modes": list(RETURN_MODES),
+                "default": "full",
+                "tools": [
+                    "wb_run_process",
+                    "wb_run_shell",
+                    "wb_search_text",
+                    "wb_inspect_project",
+                    "wb_git_diff",
+                ],
+            },
             "tools": TOOL_NAMES,
             "limits": {
                 "max_read_file_mb": self.config.limits.max_read_file_mb,
