@@ -13,8 +13,9 @@ from pathlib import Path
 from .audit import AuditLogger
 from .config import Config
 from .jobs import JobManager
+from .tasks import ACTIVE_TASK_STATUSES, TaskManager
 
-STORAGE_CATEGORIES = ("jobs", "results", "snapshots", "trash", "logs")
+STORAGE_CATEGORIES = ("jobs", "tasks", "results", "snapshots", "trash", "logs")
 _ACTIVE_JOB_STATUSES = {"queued", "running"}
 
 
@@ -28,6 +29,7 @@ class StorageEntry:
     protection_reason: str | None = None
     result_ref: str | None = None
     job_id: str | None = None
+    task_id: str | None = None
     paths: tuple[Path, ...] = ()
 
     def public(self) -> dict:
@@ -47,11 +49,21 @@ class StorageManager:
 
     MAX_DETAIL_ITEMS = 50
 
-    def __init__(self, config: Config, audit: AuditLogger, job_manager: JobManager):
+    def __init__(
+        self,
+        config: Config,
+        audit: AuditLogger,
+        job_manager: JobManager,
+        task_manager: TaskManager | None = None,
+    ):
         self.config = config
         self.audit = audit
         self.job_manager = job_manager
+        self.task_manager = task_manager or TaskManager(
+            config.state.task_dir, job_manager, config.execution.max_timeout_sec
+        )
         self.job_dir = Path(config.state.job_dir)
+        self.task_dir = Path(config.state.task_dir)
         self.result_dir = Path(config.state.result_dir)
         self.trash_dir = Path(config.state.trash_dir)
         self.snapshot_dir = self.trash_dir / "snapshots"
@@ -61,10 +73,15 @@ class StorageManager:
         now = time.time()
         entries = self._scan_entries(now)
         job_candidates = self._candidate_jobs(entries["jobs"], now)
-        candidate_job_ids = {
-            entry.job_id for entry in job_candidates if entry.job_id
-        }
-        protected_refs = self._protected_result_refs(entries["jobs"], candidate_job_ids)
+        candidate_job_ids = {entry.job_id for entry in job_candidates if entry.job_id}
+        self._mark_task_job_protection(
+            entries["tasks"], entries["jobs"], candidate_job_ids
+        )
+        task_candidates = self._candidate_entries(entries["tasks"], "tasks", now)
+        candidate_task_ids = {entry.task_id for entry in task_candidates if entry.task_id}
+        protected_refs = self._protected_result_refs(
+            entries["jobs"], candidate_job_ids, entries["tasks"], candidate_task_ids
+        )
         self._mark_result_protection(entries["results"], protected_refs)
         report = self._build_report(entries, now, STORAGE_CATEGORIES, None)
         self.audit.log_tool_call(
@@ -119,13 +136,23 @@ class StorageManager:
             candidates = self._candidate_jobs(entries["jobs"], now)
             planned["jobs"] = candidates[:remaining]
             remaining -= len(planned["jobs"])
-
         planned_job_ids = {entry.job_id for entry in planned["jobs"] if entry.job_id}
-        protected_refs = self._protected_result_refs(entries["jobs"], planned_job_ids)
+        self._mark_task_job_protection(
+            entries["tasks"], entries["jobs"], planned_job_ids
+        )
+        if "tasks" in selected_categories and remaining > 0:
+            candidates = self._candidate_entries(entries["tasks"], "tasks", now)
+            planned["tasks"] = candidates[:remaining]
+            remaining -= len(planned["tasks"])
+
+        planned_task_ids = {entry.task_id for entry in planned["tasks"] if entry.task_id}
+        protected_refs = self._protected_result_refs(
+            entries["jobs"], planned_job_ids, entries["tasks"], planned_task_ids
+        )
         self._mark_result_protection(entries["results"], protected_refs)
 
         for category in STORAGE_CATEGORIES:
-            if category == "jobs" or category not in selected_categories or remaining <= 0:
+            if category in {"jobs", "tasks"} or category not in selected_categories or remaining <= 0:
                 continue
             candidates = self._candidate_entries(entries[category], category, now)
             planned[category] = candidates[:remaining]
@@ -165,25 +192,48 @@ class StorageManager:
 
         deleted: list[StorageEntry] = []
         failures: list[dict] = []
-        failed_job_refs: set[str] = set()
+        failed_owner_refs: set[str] = set()
+        failed_job_ids: set[str] = set()
 
         for entry in planned["jobs"]:
             try:
                 self._delete_job(entry)
                 deleted.append(entry)
             except Exception as exc:  # pragma: no cover - exercised through injected failures
+                if entry.job_id:
+                    failed_job_ids.add(entry.job_id)
                 if entry.result_ref:
-                    failed_job_refs.add(entry.result_ref)
+                    failed_owner_refs.add(entry.result_ref)
+                failures.append(self._failure(entry, exc))
+
+        for entry in planned["tasks"]:
+            if entry.job_id and entry.job_id in failed_job_ids:
+                if entry.result_ref:
+                    failed_owner_refs.add(entry.result_ref)
+                failures.append(
+                    {
+                        "category": "tasks",
+                        "name": entry.name,
+                        "error": "Task retained because its Job cleanup failed",
+                    }
+                )
+                continue
+            try:
+                self._delete_task(entry)
+                deleted.append(entry)
+            except Exception as exc:  # pragma: no cover - exercised through injected failures
+                if entry.result_ref:
+                    failed_owner_refs.add(entry.result_ref)
                 failures.append(self._failure(entry, exc))
 
         for category in ("results", "snapshots", "trash", "logs"):
             for entry in planned[category]:
-                if category == "results" and entry.name in failed_job_refs:
+                if category == "results" and entry.name in failed_owner_refs:
                     failures.append(
                         {
                             "category": category,
                             "name": entry.name,
-                            "error": "Result retained because its job cleanup failed",
+                            "error": "Result retained because its owning task or Job cleanup failed",
                         }
                     )
                     continue
@@ -211,6 +261,7 @@ class StorageManager:
         job_entries = self._scan_jobs()
         return {
             "jobs": job_entries,
+            "tasks": self._scan_tasks(),
             "results": self._scan_results(),
             "snapshots": self._scan_children(self.snapshot_dir, "snapshots"),
             "trash": self._scan_trash(),
@@ -249,6 +300,48 @@ class StorageManager:
                     size=sum(self._path_size(path) for path in paths),
                     protected=active,
                     protection_reason="active_job" if active else None,
+                    result_ref=metadata.get("result_ref"),
+                    paths=paths,
+                )
+            )
+        return entries
+
+    def _scan_tasks(self) -> list[StorageEntry]:
+        self.task_manager.refresh_job_tasks()
+        records = self.task_manager.storage_records()
+        ids = set(records)
+        ids.update(path.stem for path in self.task_dir.glob("task_*.json"))
+        entries: list[StorageEntry] = []
+        for task_id in sorted(ids):
+            metadata = records.get(task_id)
+            json_path = self.task_dir / f"{task_id}.json"
+            if metadata is None and json_path.is_file():
+                try:
+                    metadata = json.loads(json_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    metadata = {}
+            metadata = metadata or {}
+            status = str(metadata.get("status", "interrupted"))
+            active = status in ACTIVE_TASK_STATUSES
+            timestamp = self._number_timestamp(
+                metadata.get("finished_at") or metadata.get("created_at"),
+                self._latest_mtime((json_path,)),
+            )
+            paths = (json_path,) if json_path.exists() else ()
+            entries.append(
+                StorageEntry(
+                    category="tasks",
+                    name=task_id,
+                    task_id=task_id,
+                    job_id=(
+                        str(metadata.get("source_id"))
+                        if metadata.get("task_type") == "job" and metadata.get("source_id")
+                        else None
+                    ),
+                    timestamp=timestamp,
+                    size=sum(self._path_size(path) for path in paths),
+                    protected=active,
+                    protection_reason="active_task" if active else None,
                     result_ref=metadata.get("result_ref"),
                     paths=paths,
                 )
@@ -335,22 +428,46 @@ class StorageManager:
         )
 
     @staticmethod
+    def _mark_task_job_protection(
+        task_entries: list[StorageEntry],
+        job_entries: list[StorageEntry],
+        planned_job_ids: set[str],
+    ) -> None:
+        retained_job_ids = {
+            entry.job_id
+            for entry in job_entries
+            if entry.job_id and entry.job_id not in planned_job_ids
+        }
+        for entry in task_entries:
+            if entry.job_id in retained_job_ids and not entry.protected:
+                entry.protected = True
+                entry.protection_reason = "retained_job_task_reference"
+
+    @staticmethod
     def _protected_result_refs(
         job_entries: list[StorageEntry],
         planned_job_ids: set[str | None],
+        task_entries: list[StorageEntry],
+        planned_task_ids: set[str | None],
     ) -> set[str]:
-        return {
+        refs = {
             entry.result_ref
             for entry in job_entries
             if entry.result_ref and entry.job_id not in planned_job_ids
         }
+        refs.update(
+            entry.result_ref
+            for entry in task_entries
+            if entry.result_ref and entry.task_id not in planned_task_ids
+        )
+        return refs
 
     @staticmethod
     def _mark_result_protection(entries: list[StorageEntry], protected_refs: set[str]) -> None:
         for entry in entries:
             if entry.name in protected_refs:
                 entry.protected = True
-                entry.protection_reason = "retained_job_reference"
+                entry.protection_reason = "retained_task_or_job_reference"
 
     def _build_report(
         self,
@@ -418,6 +535,16 @@ class StorageManager:
         for path in sorted(entry.paths, key=lambda item: item.is_dir()):
             self._delete_path(path)
         self.job_manager.forget_job(entry.job_id)
+
+    def _delete_task(self, entry: StorageEntry) -> None:
+        if not entry.task_id:
+            raise RuntimeError("Task entry is missing task_id")
+        current = self.task_manager.storage_records().get(entry.task_id)
+        if current and current.get("status") in ACTIVE_TASK_STATUSES:
+            raise RuntimeError("Task became active and was retained")
+        for path in entry.paths:
+            self._delete_path(path)
+        self.task_manager.forget_task(entry.task_id)
 
     def _delete_entry(self, entry: StorageEntry) -> None:
         for path in entry.paths:

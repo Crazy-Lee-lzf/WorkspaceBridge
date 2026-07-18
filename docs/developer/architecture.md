@@ -11,6 +11,7 @@ WorkspaceBridge MCP server
         ├─ path guard
         ├─ file/search tools
         ├─ process/job tools
+        ├─ unified persistent task registry
         ├─ optional Git readers
         ├─ archive tools
         └─ SQLite audit log
@@ -26,11 +27,28 @@ WorkspaceBridge MCP server
 - `tools/files.py`：原子写入、补丁、复制、移动、删除和恢复。
 - `tools/search.py`：跨平台文件查找、ripgrep/Python 文本搜索、项目概览。
 - `tools/process.py`：显式进程和 Shell 执行、超时、Windows 进程树清理。
-- `jobs.py`：后台任务状态与日志持久化。
+- `jobs.py`：后台 Job 状态与日志持久化。
+- `tasks.py`：统一任务状态、持久化、Job 适配、等待、筛选和受支持取消。
+- `batch.py`：服务端顺序/只读并行批处理。
+- `workflows.py`：固定内置项目工作流。
+- `transactions.py`：多文件预检、事务写入和失败回滚。
+- `results.py`：大型结果引用存储与分页读取。
+- `storage.py`：Job、任务、结果、快照、回收站和日志的保留状态与清理。
 - `tools/git_tools.py`：只读 Git 状态、差异和历史。
 - `tools/archive.py`：安全创建和解压压缩包。
 - `audit.py`：本地 SQLite 审计。
 - `cli.py`：安装后运行管理入口。
+
+
+## 统一任务层
+
+`WorkspaceBridgeServer.dispatch()` 仅为顶层的耗时或复合工具创建任务记录。工作流和 Batch 的子调用通过带冒号的派生 `request_id` 继续走原工具验证和审计，但不会产生嵌套任务历史。
+
+同步工具开始时写入 `running`，返回后根据工具语义归一化为统一状态；后台 Job 开始时写入 `queued`，并通过 `source_id=job_id` 与 `JobManager` 双向关联。任务记录使用独立 JSON 原子替换持久化，服务启动时加载历史并与现有 Job 状态对账。
+
+任务查询、任务列表和状态存储扫描都会先将 Job 类型任务与 `JobManager` 的当前持久化状态同步，因此 Job 即使在没有显式等待调用的情况下结束，也不会长期留下陈旧的 `queued/running` 任务记录。
+
+任务查询不返回服务端文件路径。摘要经过深度、字段数量和字符串长度限制；完整 stdout/stderr、搜索结果和 Diff 仍通过 `result_ref` 读取。
 
 ## 明确排除
 

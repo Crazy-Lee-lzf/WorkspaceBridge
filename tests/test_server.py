@@ -438,3 +438,123 @@ def test_storage_tools_are_exposed_dispatched_and_cleanup_is_excluded_from_batch
     capabilities = server._capabilities()
     assert capabilities["limits"]["max_cleanup_items"] == 100
     assert capabilities["storage_retention"]["days"]["results"] == 1
+
+def test_unified_task_tools_track_process_and_are_batch_safe(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    process = server.dispatch(
+        "req_task_process",
+        "wb_run_process",
+        {
+            "executable": sys.executable,
+            "args": ["-c", "print('unified-task')"],
+            "root": "workspace",
+            "return_mode": "summary",
+        },
+    )
+
+    assert process["ok"] is True
+    task_id = process["task_id"]
+    assert process["result"]["task_id"] == task_id
+
+    fetched = server.dispatch("req_get_task", "wb_get_task", {"task_id": task_id})
+    listed = server.dispatch(
+        "req_list_task",
+        "wb_list_tasks",
+        {"statuses": ["succeeded"], "task_types": ["process"], "limit": 10},
+    )
+    batched = server.dispatch(
+        "req_task_batch",
+        "wb_batch",
+        {
+            "mode": "parallel",
+            "stop_on_error": False,
+            "operations": [
+                {"id": "get", "tool": "wb_get_task", "arguments": {"task_id": task_id}},
+                {"id": "list", "tool": "wb_list_tasks", "arguments": {"limit": 10}},
+            ],
+        },
+    )
+
+    assert fetched["result"]["status"] == "succeeded"
+    assert fetched["result"]["summary"]["exit_code"] == 0
+    assert listed["result"]["matched"] >= 1
+    assert batched["ok"] is True
+    assert batched["result"]["counts"]["succeeded"] == 2
+    assert "wb_get_task" in TOOL_NAMES
+    assert "wb_list_tasks" in TOOL_NAMES
+
+
+def test_unified_job_task_wait_cancel_and_compatibility(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    started = server.dispatch(
+        "req_task_job",
+        "wb_start_job",
+        {
+            "command": {"executable": sys.executable, "args": ["-c", "print('job-task')"]},
+            "root": "workspace",
+            "timeout_sec": 10,
+        },
+    )
+    assert started["ok"] is True
+    task_id = started["task_id"]
+    job_id = started["result"]["job_id"]
+
+    waited = server.dispatch(
+        "req_wait_task",
+        "wb_wait_task",
+        {"task_id": task_id, "timeout_sec": 10},
+    )
+    job_status = server.dispatch(
+        "req_job_compat",
+        "wb_get_job_status",
+        {"job_id": job_id},
+    )
+
+    assert waited["ok"] is True
+    assert waited["result"]["status"] == "succeeded"
+    assert waited["result"]["source_id"] == job_id
+    assert job_status["result"]["task_id"] == task_id
+
+    long_job = server.dispatch(
+        "req_task_cancel_job",
+        "wb_start_job",
+        {
+            "command": {
+                "executable": sys.executable,
+                "args": ["-c", "import time; time.sleep(5)"],
+            },
+            "root": "workspace",
+            "timeout_sec": 10,
+        },
+    )
+    cancelled = server.dispatch(
+        "req_cancel_task",
+        "wb_cancel_task",
+        {"task_id": long_job["task_id"]},
+    )
+    assert cancelled["ok"] is True
+    assert cancelled["result"]["status"] == "cancelled"
+
+
+def test_task_wait_and_cancel_are_excluded_from_batch_and_missing_task_has_code(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    for tool in ("wb_wait_task", "wb_cancel_task"):
+        response = server.dispatch(
+            f"req_batch_{tool}",
+            "wb_batch",
+            {
+                "operations": [
+                    {"id": "task", "tool": tool, "arguments": {"task_id": "task_000000000000"}}
+                ]
+            },
+        )
+        assert response["ok"] is False
+        assert "unknown batch tool" in response["errors"][0]["message"]
+
+    missing = server.dispatch(
+        "req_missing_task",
+        "wb_get_task",
+        {"task_id": "task_000000000000"},
+    )
+    assert missing["ok"] is False
+    assert missing["errors"][0]["code"] == "TASK_NOT_FOUND"

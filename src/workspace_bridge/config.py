@@ -34,6 +34,7 @@ class StateConfig(BaseModel):
     artifact_dir: str = "data/artifacts"
     trash_dir: str = "data/trash"
     job_dir: str = "data/jobs"
+    task_dir: str = "data/tasks"
     result_dir: str = "data/results"
     log_dir: str = "data/logs"
     pid_file: str = "data/workspace-bridge.pid"
@@ -66,6 +67,7 @@ class RetentionConfig(BaseModel):
     enabled: bool = True
     results_days: int = Field(default=14, ge=1)
     jobs_days: int = Field(default=14, ge=1)
+    tasks_days: int = Field(default=14, ge=1)
     snapshots_days: int = Field(default=30, ge=1)
     trash_days: int = Field(default=30, ge=1)
     logs_days: int = Field(default=14, ge=1)
@@ -109,7 +111,7 @@ def load_config(path: str | os.PathLike[str]) -> Config:
     config = Config(**raw)
     base_dir = config_path.parent
 
-    for field in ("database", "artifact_dir", "trash_dir", "job_dir", "result_dir", "log_dir", "pid_file"):
+    for field in ("database", "artifact_dir", "trash_dir", "job_dir", "task_dir", "result_dir", "log_dir", "pid_file"):
         setattr(config.state, field, _resolve_path(getattr(config.state, field), base_dir))
 
     for root in config.roots:
@@ -124,6 +126,6 @@ def load_config(path: str | os.PathLike[str]) -> Config:
 
 def _ensure_dirs(config: Config) -> None:
     Path(config.state.database).parent.mkdir(parents=True, exist_ok=True)
-    for value in (config.state.artifact_dir, config.state.trash_dir, config.state.job_dir, config.state.result_dir, config.state.log_dir):
+    for value in (config.state.artifact_dir, config.state.trash_dir, config.state.job_dir, config.state.task_dir, config.state.result_dir, config.state.log_dir):
         Path(value).mkdir(parents=True, exist_ok=True)
     Path(config.state.pid_file).parent.mkdir(parents=True, exist_ok=True)

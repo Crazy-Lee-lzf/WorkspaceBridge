@@ -90,7 +90,8 @@ class JobManager:
         os.replace(temporary, target)
 
     def start_job(self, cmd: list[str], root: str, cwd: str = "",
-                  env: Optional[dict] = None, timeout_sec: Optional[int] = None) -> str:
+                  env: Optional[dict] = None, timeout_sec: Optional[int] = None,
+                  task_id: Optional[str] = None) -> str:
         with self._lock:
             running = sum(
                 1 for job in self._jobs.values()
@@ -107,6 +108,7 @@ class JobManager:
         stderr_path = output_dir / "stderr.log"
         job = {
             "job_id": job_id,
+            "task_id": task_id,
             "status": JobStatus.QUEUED.value,
             "command": cmd,
             "command_summary": subprocess.list2cmdline(cmd)[:500],
@@ -203,6 +205,7 @@ class JobManager:
                 return None
             result = JobResult(
                 job_id=job["job_id"],
+                task_id=job.get("task_id"),
                 status=JobStatus(job["status"]),
                 command_summary=job["command_summary"],
                 root=job["root"],
@@ -270,6 +273,7 @@ class JobManager:
             job = dict(job)
         result: dict = {
             "job_id": job_id,
+            "task_id": job.get("task_id"),
             "status": job["status"],
             "result_ref": job.get("result_ref"),
         }
@@ -299,6 +303,7 @@ class JobManager:
             job = dict(job)
         result: dict = {
             "job_id": job_id,
+            "task_id": job.get("task_id"),
             "status": job["status"],
             "result_ref": job.get("result_ref"),
         }
@@ -319,7 +324,11 @@ class JobManager:
             if not job:
                 return None
             job = dict(job)
-        result: dict = {"job_id": job_id, "status": job["status"]}
+        result: dict = {
+            "job_id": job_id,
+            "task_id": job.get("task_id"),
+            "status": job["status"],
+        }
         for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
             path = Path(job.get(stream, ""))
             if not path.is_file():
@@ -335,6 +344,15 @@ class JobManager:
             result[f"{key}_returned_chars"] = len(returned)
             result[f"{key}_truncated"] = len(returned) < len(content)
         return result
+
+    def set_task_id(self, job_id: str, task_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return False
+            job["task_id"] = task_id
+            self._save_job(job)
+            return True
 
     def set_result_ref(self, job_id: str, result_ref: str) -> bool:
         with self._lock:
@@ -379,6 +397,7 @@ class JobManager:
         return [
             {
                 "job_id": job["job_id"],
+                "task_id": job.get("task_id"),
                 "status": job["status"],
                 "command_summary": job["command_summary"],
                 "created_at": job["created_at"],

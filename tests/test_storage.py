@@ -7,10 +7,13 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from workspace_bridge.audit import AuditLogger
 from workspace_bridge.jobs import JobManager
 from workspace_bridge.results import ResultStore
 from workspace_bridge.storage import StorageManager
+from workspace_bridge.tasks import TaskManager
 
 
 def _old(path: Path, days: int = 3) -> None:
@@ -219,3 +222,100 @@ def test_cleanup_is_noop_when_retention_is_disabled(config) -> None:
     assert result["status"] == "disabled"
     assert result["deleted_total"] == 0
     assert old_log.exists()
+
+def test_task_storage_cleanup_protects_active_tasks_and_referenced_results(config) -> None:
+    audit = AuditLogger(config.state.database)
+    jobs = JobManager(config.state.job_dir, max_timeout=20)
+    tasks = TaskManager(config.state.task_dir, jobs, max_timeout=20)
+    storage = StorageManager(config, audit, jobs, tasks)
+    result_store = ResultStore(config, audit)
+    created = result_store.create("req_task_result", "test", {"stdout": "value"})
+    assert created is not None
+    result_ref = created["result_ref"]
+    manifest_path = Path(config.state.result_dir) / result_ref / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["created_at"] = time.time() - 3 * 86400
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    active_task = tasks.create("workflow", "wb_run_workflow", "req_active_task")
+    completed_task = tasks.create("process", "wb_run_process", "req_completed_task")
+    tasks.complete(
+        completed_task,
+        status="succeeded",
+        phase="completed",
+        result_ref=result_ref,
+        summary={"exit_code": 0},
+    )
+    old_timestamp = time.time() - 3 * 86400
+    tasks._tasks[completed_task]["created_at"] = old_timestamp
+    tasks._tasks[completed_task]["finished_at"] = old_timestamp
+    tasks._tasks[completed_task]["updated_at"] = old_timestamp
+    tasks._save_task(tasks._tasks[completed_task])
+
+    status = storage.get_status("req_task_storage")
+    assert status["categories"]["tasks"]["protected"] == 1
+    assert status["categories"]["tasks"]["candidates"] == 1
+    assert status["categories"]["results"]["protected"] == 0
+
+    results_only = storage.cleanup(
+        "req_task_result_only", categories=["results"], dry_run=False
+    )
+    assert results_only["deleted_total"] == 0
+    assert (Path(config.state.result_dir) / result_ref).exists()
+
+    removed = storage.cleanup(
+        "req_task_and_result", categories=["tasks", "results"], dry_run=False
+    )
+    assert removed["deleted_total"] == 2
+    assert tasks.get_task(active_task)["status"] == "running"
+    assert not (Path(config.state.result_dir) / result_ref).exists()
+    with pytest.raises(ValueError, match="Task not found"):
+        tasks.get_task(completed_task)
+
+
+def test_job_linked_task_is_retained_until_owning_job_is_cleaned(
+    config, tmp_path: Path
+) -> None:
+    audit = AuditLogger(config.state.database)
+    jobs = JobManager(config.state.job_dir, max_timeout=20)
+    job_id = jobs.start_job(
+        [sys.executable, "-c", "print('linked-task')"],
+        root="workspace",
+        cwd=str(tmp_path),
+        timeout_sec=10,
+    )
+    assert jobs.wait_job(job_id, timeout_sec=10)
+
+    tasks = TaskManager(config.state.task_dir, jobs, max_timeout=20)
+    storage = StorageManager(config, audit, jobs, tasks)
+    task = tasks.list_tasks(task_types=["job"], limit=10)["tasks"][0]
+    task_id = task["task_id"]
+    old_timestamp = time.time() - 3 * 86400
+    tasks._tasks[task_id]["created_at"] = old_timestamp
+    tasks._tasks[task_id]["finished_at"] = old_timestamp
+    tasks._tasks[task_id]["updated_at"] = old_timestamp
+    tasks._save_task(tasks._tasks[task_id])
+
+    status = storage.get_status("req_linked_task_status")
+    task_report = status["categories"]["tasks"]
+    assert task_report["protected"] == 1
+    assert task_report["candidates"] == 0
+
+    tasks_only = storage.cleanup(
+        "req_linked_tasks_only", categories=["tasks"], dry_run=False
+    )
+    assert tasks_only["deleted_total"] == 0
+    assert tasks.get_task(task_id)["source_id"] == job_id
+    assert jobs.get_status(job_id).task_id == task_id
+
+    jobs._jobs[job_id]["finished_at"] = old_timestamp
+    jobs._save_job(jobs._jobs[job_id])
+    removed = storage.cleanup(
+        "req_linked_jobs_tasks",
+        categories=["jobs", "tasks"],
+        dry_run=False,
+    )
+    assert removed["deleted_total"] == 2
+    assert jobs.get_status(job_id) is None
+    with pytest.raises(ValueError, match="Task not found"):
+        tasks.get_task(task_id)

@@ -30,6 +30,7 @@ from .results import ResultStore
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
 from .storage import STORAGE_CATEGORIES, StorageManager
+from .tasks import TASK_STATUSES, TASK_TYPES, TaskManager
 from .tools.archive import ArchiveTools
 from .tools.files import FileTools
 from .tools.git_tools import GitTools
@@ -45,7 +46,11 @@ TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_storage_status", "description": "Inspect service-owned state storage and retention candidates without deleting anything.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
+    {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "tasks", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
+    {"name": "wb_get_task", "description": "Get one persisted unified task state by task_id.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]}},
+    {"name": "wb_list_tasks", "description": "List persisted unified tasks with bounded status and type filters.", "inputSchema": {"type": "object", "properties": {"statuses": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": list(TASK_STATUSES)}}, "task_types": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": list(TASK_TYPES)}}, "active_only": {"type": "boolean", "default": False}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}}},
+    {"name": "wb_wait_task", "description": "Wait for any unified task to reach a terminal state or for the wait timeout to expire.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 120}}, "required": ["task_id"]}},
+    {"name": "wb_cancel_task", "description": "Cancel a unified task when its underlying operation supports cancellation.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]}},
     {"name": "wb_read_result", "description": "Read a result manifest or a bounded character slice from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "offset_chars": {"type": "integer", "minimum": 0, "default": 0}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref"]}},
     {"name": "wb_read_result_range", "description": "Read a 1-based inclusive line range from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1, "default": 1}, "end_line": {"type": "integer", "minimum": 1}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref", "entry"]}},
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
@@ -90,6 +95,16 @@ TOOL_DEFINITIONS = [
 
 TOOL_NAMES = [item["name"] for item in TOOL_DEFINITIONS]
 
+TRACKED_TASK_TOOLS = {
+    "wb_run_process": "process",
+    "wb_run_shell": "shell",
+    "wb_start_job": "job",
+    "wb_run_workflow": "workflow",
+    "wb_batch": "batch",
+    "wb_apply_changes": "transaction",
+    "wb_cleanup_storage": "maintenance",
+}
+
 
 class WorkspaceBridgeServer:
     def __init__(self, config: Config):
@@ -112,21 +127,28 @@ class WorkspaceBridgeServer:
             max_stderr=config.execution.max_stderr_chars,
             kill_tree=config.execution.kill_process_tree_on_timeout,
         )
-        self.storage_manager = StorageManager(config, self.audit, self.job_manager)
+        self.task_manager = TaskManager(
+            config.state.task_dir, self.job_manager, config.execution.max_timeout_sec
+        )
+        self.storage_manager = StorageManager(
+            config, self.audit, self.job_manager, self.task_manager
+        )
         self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
             allowed_tools=set(TOOL_NAMES) - {
                 "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
-                "wb_cleanup_storage",
+                "wb_cleanup_storage", "wb_wait_task", "wb_cancel_task",
             },
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
         )
 
     @staticmethod
-    def _ok(operation: str, result: Any, request_id: str, duration_ms: int) -> dict:
-        return {
+    def _ok(
+        operation: str, result: Any, request_id: str, duration_ms: int, task_id: str | None = None
+    ) -> dict:
+        response = {
             "ok": True,
             "operation": operation,
             "request_id": request_id,
@@ -135,11 +157,16 @@ class WorkspaceBridgeServer:
             "warnings": [],
             "errors": [],
         }
+        if task_id:
+            response["task_id"] = task_id
+        return response
 
     @staticmethod
-    def _error(operation: str, code: ErrorCode, message: str,
-               request_id: str, duration_ms: int) -> dict:
-        return {
+    def _error(
+        operation: str, code: ErrorCode, message: str, request_id: str, duration_ms: int,
+        task_id: str | None = None,
+    ) -> dict:
+        response = {
             "ok": False,
             "operation": operation,
             "request_id": request_id,
@@ -148,11 +175,26 @@ class WorkspaceBridgeServer:
             "warnings": [],
             "errors": [{"code": code.value, "message": message}],
         }
+        if task_id:
+            response["task_id"] = task_id
+        return response
 
     def dispatch(self, request_id: str, tool_name: str, params: dict) -> dict:
         started = time.time()
+        task_id = None
         try:
             self.audit.log_request(request_id, tool_name, params)
+            if self._should_track_task(request_id, tool_name):
+                task_type = TRACKED_TASK_TOOLS[tool_name]
+                task_id = self.task_manager.create(
+                    task_type,
+                    tool_name,
+                    request_id,
+                    status="queued" if task_type == "job" else "running",
+                    phase="queued" if task_type == "job" else "executing",
+                    cancel_supported=task_type == "job",
+                    metadata=self._task_metadata(tool_name, params),
+                )
             root = params.get("root", "workspace")
 
             if tool_name == "wb_get_capabilities":
@@ -168,6 +210,21 @@ class WorkspaceBridgeServer:
                     params.get("dry_run", True),
                     params.get("max_items"),
                 )
+            elif tool_name == "wb_get_task":
+                result = self.task_manager.get_task(params["task_id"])
+            elif tool_name == "wb_list_tasks":
+                result = self.task_manager.list_tasks(
+                    statuses=params.get("statuses"),
+                    task_types=params.get("task_types"),
+                    active_only=params.get("active_only", False),
+                    limit=params.get("limit", 50),
+                )
+            elif tool_name == "wb_wait_task":
+                result = self.task_manager.wait_task(
+                    params["task_id"], params.get("timeout_sec", 120)
+                )
+            elif tool_name == "wb_cancel_task":
+                result = self.task_manager.cancel_task(params["task_id"])
             elif tool_name == "wb_read_result":
                 result = self.result_store.read_result(
                     request_id, params["result_ref"], params.get("entry"),
@@ -232,7 +289,7 @@ class WorkspaceBridgeServer:
             elif tool_name == "wb_run_shell":
                 result = self.process_tools.run_shell(request_id, params["command"], root, params.get("cwd", ""), params.get("timeout_sec", 120), params.get("return_mode", "full"), params.get("tail_chars", 4000))
             elif tool_name == "wb_start_job":
-                result = self._start_job(params)
+                result = self._start_job(params, task_id)
             elif tool_name == "wb_get_job_status":
                 job = self.job_manager.get_status(params["job_id"])
                 if job is None:
@@ -274,16 +331,35 @@ class WorkspaceBridgeServer:
             else:
                 raise ValueError(f"Unknown tool: {tool_name}")
 
-            return self._ok(tool_name, result, request_id, int((time.time() - started) * 1000))
+            if task_id:
+                if tool_name == "wb_start_job":
+                    self.task_manager.bind_source(
+                        task_id,
+                        result["job_id"],
+                        {"job_id": result["job_id"], "status": result["status"]},
+                    )
+                    self.job_manager.set_task_id(result["job_id"], task_id)
+                    self.task_manager.sync_job(task_id)
+                else:
+                    self.task_manager.complete_from_result(task_id, tool_name, result)
+                if isinstance(result, dict):
+                    result.setdefault("task_id", task_id)
+            return self._ok(
+                tool_name, result, request_id, int((time.time() - started) * 1000), task_id
+            )
         except FileTransactionError as exc:
+            self.task_manager.fail(task_id, str(exc))
             return self._error(
                 tool_name, ErrorCode.TRANSACTION_FAILED, str(exc), request_id,
-                int((time.time() - started) * 1000),
+                int((time.time() - started) * 1000), task_id,
             )
         except ValueError as exc:
             message = str(exc)
+            self.task_manager.fail(task_id, message)
             lowered = message.lower()
-            if "escape" in lowered or "traversal" in lowered:
+            if "task not found" in lowered:
+                code = ErrorCode.TASK_NOT_FOUND
+            elif "escape" in lowered or "traversal" in lowered:
                 code = ErrorCode.PATH_ESCAPE
             elif (
                 "unknown root" in lowered
@@ -303,10 +379,16 @@ class WorkspaceBridgeServer:
                 code = ErrorCode.GIT_DISABLED
             else:
                 code = ErrorCode.INVALID_PARAMS
-            return self._error(tool_name, code, message, request_id, int((time.time() - started) * 1000))
+            return self._error(
+                tool_name, code, message, request_id, int((time.time() - started) * 1000), task_id
+            )
         except Exception as exc:
             logger.exception("Tool failed: %s", tool_name)
-            return self._error(tool_name, ErrorCode.INTERNAL_ERROR, str(exc), request_id, int((time.time() - started) * 1000))
+            self.task_manager.fail(task_id, str(exc))
+            return self._error(
+                tool_name, ErrorCode.INTERNAL_ERROR, str(exc), request_id,
+                int((time.time() - started) * 1000), task_id,
+            )
 
     def _capabilities(self) -> dict:
         return {
@@ -320,6 +402,13 @@ class WorkspaceBridgeServer:
             "agent_execution": False,
             "public_file_transfer": False,
             "workflows": list(WorkflowRunner.WORKFLOW_NAMES),
+            "task_model": {
+                "statuses": list(TASK_STATUSES),
+                "types": list(TASK_TYPES),
+                "tracked_tools": sorted(TRACKED_TASK_TOOLS),
+                "persistent": True,
+                "max_list_tasks": TaskManager.MAX_LIST_TASKS,
+            },
             "compact_output": {
                 "return_modes": list(RETURN_MODES),
                 "default": "full",
@@ -361,6 +450,22 @@ class WorkspaceBridgeServer:
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
         }
+
+    @staticmethod
+    def _should_track_task(request_id: str, tool_name: str) -> bool:
+        return ":" not in request_id and tool_name in TRACKED_TASK_TOOLS
+
+    @staticmethod
+    def _task_metadata(tool_name: str, params: dict) -> dict:
+        metadata = {"tool": tool_name}
+        for key in ("root", "cwd", "path", "workflow", "mode", "dry_run"):
+            if key in params and isinstance(params[key], (str, bool, int, float)):
+                metadata[key] = params[key]
+        if tool_name == "wb_batch" and isinstance(params.get("operations"), list):
+            metadata["operation_count"] = len(params["operations"])
+        if tool_name == "wb_apply_changes" and isinstance(params.get("changes"), list):
+            metadata["change_count"] = len(params["changes"])
+        return metadata
 
     def _system_info(self) -> dict:
         first_root = self.config.roots[0].path
@@ -482,7 +587,7 @@ class WorkspaceBridgeServer:
             result["result_storage_truncated"] = created["storage_truncated"]
             self.job_manager.set_result_ref(job_id, created["result_ref"])
 
-    def _start_job(self, params: dict) -> dict:
+    def _start_job(self, params: dict, task_id: str | None = None) -> dict:
         root = params.get("root", "workspace")
         work_dir = self.guard.resolve(root, params.get("cwd", "") or ".")
         command = params["command"]
@@ -510,8 +615,13 @@ class WorkspaceBridgeServer:
         job_id = self.job_manager.start_job(
             cmd, root=root, cwd=work_dir, env=environment,
             timeout_sec=params.get("timeout_sec"),
+            task_id=task_id,
         )
-        return {"job_id": job_id, "status": JobStatus.QUEUED.value}
+        return {
+            "job_id": job_id,
+            "task_id": task_id,
+            "status": JobStatus.QUEUED.value,
+        }
 
 
 def create_server(config: Config) -> Server:
@@ -549,6 +659,7 @@ def readiness_checks(config: Config) -> dict[str, bool]:
         Path(config.state.artifact_dir),
         Path(config.state.trash_dir),
         Path(config.state.job_dir),
+        Path(config.state.task_dir),
         Path(config.state.result_dir),
         Path(config.state.log_dir),
     )

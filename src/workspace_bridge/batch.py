@@ -21,6 +21,8 @@ class BatchExecutor:
         "wb_get_capabilities",
         "wb_get_system_info",
         "wb_get_storage_status",
+        "wb_get_task",
+        "wb_list_tasks",
         "wb_get_disk_usage",
         "wb_read_result",
         "wb_read_result_range",

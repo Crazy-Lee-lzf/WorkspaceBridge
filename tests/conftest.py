@@ -29,6 +29,7 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             artifact_dir=str(data / "artifacts"),
             trash_dir=str(data / "trash"),
             job_dir=str(data / "jobs"),
+            task_dir=str(data / "tasks"),
             result_dir=str(data / "results"),
             log_dir=str(data / "logs"),
             pid_file=str(data / "workspace-bridge.pid"),
@@ -37,6 +38,7 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
         retention=RetentionConfig(
             results_days=1,
             jobs_days=1,
+            tasks_days=1,
             snapshots_days=1,
             trash_days=1,
             logs_days=1,

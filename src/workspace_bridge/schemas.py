@@ -25,6 +25,7 @@ class ErrorCode(str, Enum):
     ARCHIVE_ERROR = "ARCHIVE_ERROR"
     ARCHIVE_PATH_TRAVERSAL = "ARCHIVE_PATH_TRAVERSAL"
     JOB_NOT_FOUND = "JOB_NOT_FOUND"
+    TASK_NOT_FOUND = "TASK_NOT_FOUND"
     FILE_CONFLICT = "FILE_CONFLICT"
     TRANSACTION_FAILED = "TRANSACTION_FAILED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -51,6 +52,7 @@ class ProcessResult(BaseModel):
 
 class JobResult(BaseModel):
     job_id: str
+    task_id: Optional[str] = None
     status: JobStatus
     command_summary: str
     root: str

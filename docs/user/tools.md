@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -64,7 +64,91 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 }
 ```
 
-`source_truncated=true` 表示原工具在采集阶段已经达到自己的结果上限，例如搜索达到 `max_results`；`storage_truncated=true` 表示服务端结果条目超过 `max_result_mb`，存储副本也被截断。两种情况都会显式返回，不能把引用误认为绝对完整的原始数据。结果读取器是只读工具，可以放入顺序或并行 `wb_batch`。首版不自动清理历史引用，运行维护阶段应结合磁盘使用情况清理 `result_dir`；后续会增加正式保留策略。
+`source_truncated=true` 表示原工具在采集阶段已经达到自己的结果上限，例如搜索达到 `max_results`；`storage_truncated=true` 表示服务端结果条目超过 `max_result_mb`，存储副本也被截断。两种情况都会显式返回，不能把引用误认为绝对完整的原始数据。结果读取器是只读工具，可以放入顺序或并行 `wb_batch`。历史引用由 `wb_get_storage_status` 和默认 dry-run 的 `wb_cleanup_storage` 按保留策略管理；仍被保留 Job 或统一任务记录引用的结果不会被单独清理。
+
+## 统一任务模型
+
+- `wb_get_task`
+- `wb_list_tasks`
+- `wb_wait_task`
+- `wb_cancel_task`
+
+以下顶层工具会额外生成持久化 `task_id`：
+
+- `wb_run_process`：`process`；
+- `wb_run_shell`：`shell`；
+- `wb_start_job`：`job`；
+- `wb_run_workflow`：`workflow`；
+- `wb_batch`：`batch`；
+- `wb_apply_changes`：`transaction`；
+- `wb_cleanup_storage`：`maintenance`。
+
+工作流和 Batch 内部对子工具的调用不会再生成独立任务记录，避免一次复合调用产生大量无意义历史项。原工具返回结构保持兼容；受跟踪调用会在统一外层和结果对象中附带同一个 `task_id`。后台 Job 仍保留原有 `job_id`，其 Job 查询、等待和日志结果也会返回对应 `task_id`。
+
+统一任务结构示例：
+
+```json
+{
+  "task_id": "task_0123456789ab",
+  "task_type": "workflow",
+  "operation": "wb_run_workflow",
+  "source_id": "workflow_0123456789ab",
+  "status": "succeeded",
+  "terminal": true,
+  "phase": "completed",
+  "created_at": 1234567890.0,
+  "started_at": 1234567890.0,
+  "finished_at": 1234567891.0,
+  "duration_ms": 1000,
+  "progress": {"completed": 4, "total": 4},
+  "summary": {},
+  "result_ref": null,
+  "error": null,
+  "cancel_supported": false
+}
+```
+
+统一状态为：
+
+- `queued`、`running`；
+- `succeeded`、`partial`、`failed`；
+- `cancelled`、`timed_out`、`interrupted`。
+
+`partial` 用于工作流或 Batch 中部分步骤成功、部分步骤失败或跳过的情况。`phase` 用于说明更具体的执行阶段，例如 `queued`、`executing`、`validated`、`previewed`、`completed` 或失败类型。
+
+查询单个任务：
+
+```json
+{"task_id": "task_0123456789ab"}
+```
+
+筛选任务历史：
+
+```json
+{
+  "statuses": ["failed", "partial"],
+  "task_types": ["workflow", "batch"],
+  "active_only": false,
+  "limit": 50
+}
+```
+
+`wb_list_tasks` 单次最多返回 200 条，并按创建时间从新到旧排列。`wb_get_task` 和 `wb_list_tasks` 是只读工具，可用于顺序或并行 `wb_batch`。
+
+统一等待：
+
+```json
+{
+  "task_id": "task_0123456789ab",
+  "timeout_sec": 120
+}
+```
+
+`wb_wait_task` 对终态任务立即返回；对后台 Job 使用原 Job 条件变量等待；对正在其他服务线程中执行的前台复合任务等待统一任务状态变化。`wait_timed_out=true` 只表示本次等待到期，不会取消任务。
+
+当前只有后台 Job 支持统一取消。`wb_cancel_task` 会调用原有进程树终止逻辑；对已经结束的任务调用时是幂等的，返回 `already_terminal=true`。工作流、Batch、事务和同步进程首版不支持中途取消，`cancel_supported=false`。`wb_wait_task` 和 `wb_cancel_task` 不允许嵌入 `wb_batch`。
+
+任务记录保存在服务自有 `task_dir`，不暴露本地路径。服务重启后已完成任务仍可查询；重启时仍处于运行状态的非 Job 任务会标记为 `interrupted`，后台 Job 则根据持久化 Job 状态重新同步。已有旧 Job 在首次加载新版本时会自动补建统一任务记录。
 
 ## 状态存储与保留策略
 
@@ -73,8 +157,9 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 
 `wb_get_storage_status` 只读扫描 WorkspaceBridge 自己管理的状态目录，按分类返回条目数、总字节数、当前保留策略下的候选数量、候选字节数、受保护数量以及最早/最新时间。当前分类为：
 
+- `jobs`：后台 Job JSON 状态和对应 stdout/stderr 目录；
+- `tasks`：统一任务状态 JSON，包含任务类型、状态、阶段、进度、摘要和结果引用；
 - `results`：由大型进程输出、搜索、Git Diff 和后台任务日志生成的 `result_ref`；
-- `jobs`：后台任务 JSON 状态和对应 stdout/stderr 目录；
 - `snapshots`：写文件或补丁前生成的快照；
 - `trash`：`wb_delete_path` 产生的可恢复回收站条目；
 - `logs`：状态日志目录中的旧日志和旧日志目录。
@@ -83,7 +168,7 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 
 ```json
 {
-  "categories": ["jobs", "results", "snapshots", "trash", "logs"],
+  "categories": ["jobs", "tasks", "results", "snapshots", "trash", "logs"],
   "dry_run": true,
   "max_items": 200
 }
@@ -91,14 +176,15 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 
 安全边界：
 
-- `queued` 或 `running` 的后台任务始终受保护；
+- `queued` 或 `running` 的后台 Job 和统一任务记录始终受保护；
+- 仍被保留后台 Job 引用的 `job` 类型任务记录不会单独清理，避免 Job 返回失效的 `task_id`；
 - 当前活动日志 `workspace-bridge.log` 始终受保护；
-- 仍被保留后台任务引用的 `result_ref` 不会删除；
-- 若同一次调用同时清理旧 Job 与旧结果，只有计划删除的 Job 不再保护其结果；Job 清理失败时，对应结果会继续保留；
+- 仍被保留后台 Job 或统一任务记录引用的 `result_ref` 不会删除；
+- 若同一次调用同时清理旧 Job、旧任务与旧结果，只有计划删除的 Job/任务不再保护其结果；任一拥有者清理失败时，对应结果会继续保留；
 - 删除快照后会将审计数据库中的 `snapshot_path` 置空；删除回收站条目后会移除对应的恢复记录；
 - `retention.enabled=false` 时，即使显式设置 `dry_run=false`，工具也只返回 `status=disabled`，不会删除任何内容。
 
-清理按 `jobs → results → snapshots → trash → logs` 顺序执行，但不是跨分类事务。个别条目删除失败时会返回 `status=partial` 和失败列表，已成功删除的其他条目不会自动恢复。`wb_cleanup_storage` 不允许嵌入 `wb_batch`；只读的 `wb_get_storage_status` 可用于顺序或并行 Batch。
+清理按 `jobs → tasks → results → snapshots → trash → logs` 顺序执行，但不是跨分类事务。个别条目删除失败时会返回 `status=partial` 和失败列表，已成功删除的其他条目不会自动恢复。`wb_cleanup_storage` 不允许嵌入 `wb_batch`；只读的 `wb_get_storage_status` 可用于顺序或并行 Batch。
 
 ## 批处理
 
@@ -296,6 +382,10 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 - `wb_run_process`
 - `wb_run_shell`
 - `wb_start_job`
+- `wb_get_task`
+- `wb_list_tasks`
+- `wb_wait_task`
+- `wb_cancel_task`
 - `wb_get_job_status`
 - `wb_wait_job`
 - `wb_read_job_log`
@@ -303,7 +393,7 @@ WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 
 能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。进程结果始终提供退出码、耗时、超时状态、stdout/stderr 字符数与行数以及最后一条有效输出；选择紧凑模式时不需要先返回完整日志；正文足够大且被省略时会附带 `result_ref`。
 
-`wb_wait_job` 用一次有超时的等待替代连续调用 `wb_get_job_status`。等待期间使用条件变量，不占用额外后台任务执行槽位；MCP 服务会在线程中执行等待，不阻塞其他工具请求。
+原有 Job 工具继续保持兼容，且 Job 状态、等待和日志结果会包含对应 `task_id`。新调用优先使用 `wb_get_task`/`wb_wait_task` 形成统一客户端逻辑；只有需要 Job 专属日志返回模式时再使用 `wb_wait_job`。`wb_wait_job` 用一次有超时的等待替代连续调用 `wb_get_job_status`。等待期间使用条件变量，不占用额外后台任务执行槽位；MCP 服务会在线程中执行等待，不阻塞其他工具请求。
 
 ```json
 {
