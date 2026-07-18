@@ -354,7 +354,10 @@ class FileTools:
             old_hash = sha256_file(real)
             snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
             os.makedirs(snapshot_dir, exist_ok=True)
-            snapshot_path = os.path.join(snapshot_dir, f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(path)}")
+            snapshot_name = safe_filename_component(
+                f"{request_id}_{time.time_ns()}_{os.path.basename(path)}"
+            )
+            snapshot_path = os.path.join(snapshot_dir, snapshot_name)
             shutil.copy2(real, snapshot_path)
 
         # Atomic write: write to temp file then rename
@@ -416,9 +419,10 @@ class FileTools:
         if self.config.policy.snapshot_before_write:
             snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
             os.makedirs(snapshot_dir, exist_ok=True)
-            snapshot_path = os.path.join(
-                snapshot_dir, f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(path)}"
+            snapshot_name = safe_filename_component(
+                f"{request_id}_{time.time_ns()}_{os.path.basename(path)}"
             )
+            snapshot_path = os.path.join(snapshot_dir, snapshot_name)
             shutil.copy2(real, snapshot_path)
 
         dir_name = os.path.dirname(real)
@@ -505,7 +509,9 @@ class FileTools:
         if self.config.policy.trash_instead_of_delete:
             trash_dir = self.config.state.trash_dir
             os.makedirs(trash_dir, exist_ok=True)
-            trash_name = f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(real)}"
+            trash_name = safe_filename_component(
+                f"{request_id}_{time.time_ns()}_{os.path.basename(real)}"
+            )
             trash_path = os.path.join(trash_dir, trash_name)
             shutil.move(real, trash_path)
             self.audit.log_deleted_item(request_id, real, trash_path, root, path)
@@ -537,20 +543,63 @@ class FileTools:
         if not row:
             raise ValueError(f"No deleted record found for: {original_path}")
 
-        trash_path, root, relative_path = row
-        if not os.path.exists(trash_path):
-            raise ValueError(f"Trash entry no longer exists: {trash_path}")
+        deleted_id, trash_path, root, relative_path = row
+        trash_entry = Path(trash_path)
+        trash_root = Path(self.config.state.trash_dir).resolve(strict=False)
+        snapshot_root = (trash_root / "snapshots").resolve(strict=False)
+        if trash_entry.is_symlink():
+            raise ValueError("Trash entry symlinks are not allowed")
+        resolved_trash = trash_entry.resolve(strict=False)
+        try:
+            trash_common = Path(os.path.commonpath([str(resolved_trash), str(trash_root)]))
+            snapshot_common = Path(
+                os.path.commonpath([str(resolved_trash), str(snapshot_root)])
+            )
+        except ValueError as exc:
+            raise ValueError("Trash entry is outside the managed state directory") from exc
+        if (
+            trash_common != trash_root
+            or resolved_trash == trash_root
+            or snapshot_common == snapshot_root
+        ):
+            raise ValueError("Trash entry is outside the managed trash directory")
+        if not resolved_trash.exists():
+            raise ValueError("Trash entry no longer exists")
 
-        # Validate the original path is within a root
-        real_original = self.guard.resolve(root, relative_path)
+        real_original = self.guard.validate_write(root, relative_path)
         if os.path.exists(real_original):
             raise ValueError(f"Destination already exists: {original_path}")
 
-        shutil.move(trash_path, real_original)
-        new_hash = sha256_file(real_original) if os.path.isfile(real_original) else None
-        self.audit.log_file_change(
-            request_id, root, relative_path, "restore", new_hash=new_hash,
-        )
-        self.audit.log_tool_call(request_id, "wb_restore_deleted", root=root,
-                                 relative_path=relative_path, risk_level="medium")
+        shutil.move(str(resolved_trash), real_original)
+        marked_restored = False
+        change_id = None
+        try:
+            if self.audit.mark_deleted_restored(deleted_id, request_id) != 1:
+                raise RuntimeError("Trash recovery item state changed before restore completed")
+            marked_restored = True
+            new_hash = sha256_file(real_original) if os.path.isfile(real_original) else None
+            change_id = self.audit.log_file_change(
+                request_id, root, relative_path, "restore", new_hash=new_hash,
+            )
+            self.audit.log_tool_call(
+                request_id,
+                "wb_restore_deleted",
+                root=root,
+                relative_path=relative_path,
+                risk_level="medium",
+            )
+        except Exception:
+            if change_id is not None:
+                try:
+                    self.audit.remove_file_change(change_id, request_id)
+                except Exception:
+                    pass
+            if marked_restored:
+                try:
+                    self.audit.undo_deleted_restored(deleted_id, request_id)
+                except Exception:
+                    pass
+            if os.path.exists(real_original) and not resolved_trash.exists():
+                shutil.move(real_original, str(resolved_trash))
+            raise
         return {"restored": True, "path": original_path}

@@ -43,6 +43,20 @@ MCP 协议的 `tools/list` 是客户端自动发现工具的权威入口；`wb_g
 
 审计查询工具全部是只读、低风险工具，可以进入并行 Batch；它们不能读取 SQLite 之外的工作区内容，也不能借历史路径绕过当前 Root 权限执行恢复、读取或写入。
 
+## 快照与回收站恢复契约
+
+恢复条目 ID 只能是 `snapshot:<file_changes.id>` 或 `trash:<deleted_items.id>`。公共状态固定为 `active`、`missing`、`restored` 和 `cleaned`。列表默认只返回 active/missing，必须有界分页并返回固定 `as_of/until`；最大 `limit=200`、`offset=10000`、筛选数组 50 项、内部扫描 20,000 条。扫描截断时必须标记 `scan_truncated=true` 和 `matched_is_lower_bound=true`。
+
+任何公共响应都不得返回 `snapshot_path`、`trash_path` 或服务状态目录绝对路径。内部路径必须规范化后重新验证位于专用 snapshots/trash 目录；拒绝符号链接、目录根本身、跨卷路径以及把 snapshots 子树作为 trash 条目。历史记录中的 Root/相对路径只能通过当前 `PathGuard` 和写权限后用于恢复。
+
+`wb_restore_snapshot` 与 `wb_restore_trash_item` 必须默认 `dry_run=true`。已有快照目标在正式覆盖前必须提供与当前文件完全匹配的 `expected_current_sha256`；覆盖前必须生成可查询的新安全快照，写入使用同目录临时文件和原子替换。源快照不得因恢复成功而自动消费。回收站目标存在时必须拒绝，禁止覆盖；文件与目录均可恢复。
+
+`wb_cleanup_recovery_items` 必须显式选择 1 至 100 个唯一 ID，先完整预检再处理，默认 dry-run，并禁止进入 Batch。它只能删除内部状态文件，不能根据历史 Root/路径删除工作区当前内容。missing 条目可标记 cleaned；restored/cleaned 条目必须跳过。实际清理逐条尽力执行，部分失败返回 `partial`。
+
+恢复和清理状态必须保留在原 SQLite 历史行中，不得为方便列表而删除 `file_changes` 或 `deleted_items`。保留策略清理也必须写入清理时间和请求 ID；审计事件应公开 `snapshot_status/recovery_status` 而不公开内部路径。旧 `wb_restore_deleted` 保持兼容，但必须同步标记选中的 trash ID restored。状态文件名必须限制整个派生组件，而不是只限制 request ID。
+
+列表和详情是只读、并行 Batch 安全工具。恢复属于高风险同步写工具，只允许顺序 Batch/显式配置工作流；精确清理和按龄存储清理都不得嵌套 Batch。精确清理必须创建 maintenance 统一任务，dry-run 使用 previewed 阶段，正式执行保留 counts。稳定 ID 不存在返回 `RECOVERY_ITEM_NOT_FOUND`；目标 SHA-256 冲突返回 `FILE_CONFLICT`。
+
 ## 路径
 
 - MCP 输入路径相对于指定 `root`。

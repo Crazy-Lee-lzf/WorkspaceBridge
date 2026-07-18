@@ -140,11 +140,12 @@ def test_cleanup_removes_old_state_and_updates_audit_records(config, tmp_path: P
         snapshot_path = connection.execute(
             "SELECT snapshot_path FROM file_changes WHERE request_id = 'req_change'"
         ).fetchone()[0]
-        deleted_count = connection.execute(
-            "SELECT COUNT(*) FROM deleted_items WHERE request_id = 'req_delete'"
-        ).fetchone()[0]
+        deleted_state = connection.execute(
+            "SELECT purged_at, purged_request_id FROM deleted_items WHERE request_id = 'req_delete'"
+        ).fetchone()
     assert snapshot_path is None
-    assert deleted_count == 0
+    assert deleted_state[0] is not None
+    assert deleted_state[1] == "req_cleanup"
 
 
 def test_result_reference_is_retained_until_referencing_job_is_cleaned(config, tmp_path: Path) -> None:

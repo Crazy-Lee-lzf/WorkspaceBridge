@@ -14,7 +14,7 @@ The Chinese README is the default project overview. This English version is prov
 
 - Explicit workspace roots with path-escape protection
 - `wb_get_tool_help` for help-style tool catalogs, parameter summaries, call templates, and exact JSON Schema lookup, while MCP clients continue to discover tools automatically through `tools/list`
-- Atomic file writes, SHA-256 conflict checks, snapshots, and recoverable deletion
+- Atomic file writes, SHA-256 conflict checks, snapshots, and recoverable deletion, with stable-ID listing, preview, restore, and precise cleanup for snapshots and trash items
 - Pure-Python unified diff application without external `patch.exe`
 - Cross-platform file discovery and text search with optional ripgrep acceleration
 - Windows-safe process execution, timeouts, and process-tree cleanup
@@ -26,7 +26,7 @@ The Chinese README is the default project overview. This English version is prov
 - Built-in project workflows plus reloadable configured JSON workflows with typed inputs, explicit tool allowlists, and bounded Batch orchestration
 - `wb_project_context` live snapshots covering Git state, languages, build systems, instruction documents, structure, recent files, and a comparable context version
 - `wb_apply_changes` preflighted multi-file write/patch transactions with SHA-256 checks, dry-run, snapshots, and rollback
-- Retention-aware storage status and dry-run-first cleanup for task history, result references, Jobs, snapshots, recoverable trash, and old logs
+- Retention-aware storage status and dry-run-first cleanup for task history, result references, Jobs, snapshots, recoverable trash, and old logs, while preserving restored/cleaned recovery-state history
 - Persistent `result_ref` values for omitted process output, background-job logs, text-search matches, and Git diffs, readable by character or line range
 - Optional read-only Git status, diff, and history tools
 - ZIP, TAR, and TAR.GZ creation and safe extraction

@@ -511,6 +511,35 @@ class TaskManager:
                 summary["counts"] = self._clip_value(counts)
             return status, phase, summary, self._progress_from_counts(counts), result_ref
 
+        if operation == "wb_cleanup_recovery_items":
+            raw = str(result.get("status", "failed"))
+            status = (
+                "partial"
+                if raw == "partial"
+                else "succeeded"
+                if raw in {"previewed", "succeeded"}
+                else "failed"
+            )
+            phase = (
+                "previewed"
+                if raw == "previewed"
+                else "completed"
+                if status == "succeeded"
+                else status
+            )
+            counts = result.get("counts") if isinstance(result.get("counts"), dict) else {}
+            summary = self._select(result, "status", "dry_run")
+            summary["counts"] = self._clip_value(counts)
+            total = int(counts.get("requested", 0) or 0)
+            completed = (
+                total
+                if result.get("dry_run", True)
+                else int(counts.get("cleaned", 0) or 0)
+                + int(counts.get("skipped", 0) or 0)
+                + int(counts.get("failed", 0) or 0)
+            )
+            return status, phase, summary, {"completed": completed, "total": total}, result_ref
+
         if operation == "wb_cleanup_storage":
             raw = str(result.get("status", "failed"))
             status = "partial" if raw == "partial" else "succeeded" if raw in {"previewed", "succeeded", "disabled"} else "failed"

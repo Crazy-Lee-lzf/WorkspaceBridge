@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 49 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 54 个 `wb_*` 工具。
 
 ## 工具帮助与自动发现
 
@@ -44,7 +44,7 @@ MCP 客户端连接 WorkspaceBridge 时，会通过协议方法 `tools/list` 自
 - `call_template`：必填参数加默认参数的完整调用参考；
 - `input_schema`：MCP 注册使用的原始 JSON Schema。
 
-目录模式不会返回每个工具的完整 Schema，最多返回 100 项；这样可以避免一次 Help 请求重复输出全部大型定义。`tool` 与 `query` 不能同时提供。该工具只读取静态公开定义，不读取文件、不执行命令，也不扩大任何 Root 或工具权限，可放入顺序或并行 `wb_batch`。
+目录模式不会返回每个工具的完整 Schema，默认及最多返回 100 项；这样可以避免一次 Help 请求重复输出全部大型定义。`tool` 与 `query` 不能同时提供。该工具只读取静态公开定义，不读取文件、不执行命令，也不扩大任何 Root 或工具权限，可放入顺序或并行 `wb_batch`。
 
 ## 系统检查
 
@@ -345,6 +345,130 @@ extract_archive
 
 这四个工具都是只读工具，可用于顺序或并行 `wb_batch`，也可被安全配置工作流显式加入 `allowed_tools`。
 
+## 快照与回收站精确管理
+
+- `wb_list_recovery_items`
+- `wb_get_recovery_item`
+- `wb_restore_snapshot`
+- `wb_restore_trash_item`
+- `wb_cleanup_recovery_items`
+- `wb_restore_deleted`（兼容接口）
+
+快照和回收站条目使用稳定 ID：
+
+```text
+snapshot:<file_change_id>
+trash:<deleted_item_id>
+```
+
+条目状态为：
+
+- `active`：内部存储存在，可以恢复或清理；
+- `missing`：数据库仍有历史记录，但内部文件已经缺失或未通过存储边界检查；
+- `restored`：回收站条目已恢复到原 Root/相对路径；
+- `cleaned`：条目已被精确清理或保留策略清理。
+
+默认列表只返回 `active` 和 `missing`，也可以显式查询全部状态：
+
+```json
+{
+  "item_types": ["snapshot", "trash"],
+  "statuses": ["active", "missing", "restored", "cleaned"],
+  "root": "test-workspace",
+  "path_prefix": "src/",
+  "limit": 50,
+  "offset": 0
+}
+```
+
+还可以按精确 `path`、`task_id`、`request_id` 和时间范围筛选。列表采用与审计历史相同的固定 `as_of/until` 分页；单页最多 200 条，最大 offset 为 10,000。为了避免一次查询扫描无限增长的状态库，单次最多检查 20,000 条数据库记录；若达到该上限，返回 `scan_truncated=true` 和 `matched_is_lower_bound=true`。
+
+精确详情不会返回内部 `snapshot_path`、`trash_path` 或状态目录绝对路径，只提供 Root、相对路径、条目类型、大小、哈希、可用性以及当前目标元数据：
+
+```json
+{
+  "item_id": "snapshot:123"
+}
+```
+
+### 恢复文件快照
+
+`wb_restore_snapshot` 默认 `dry_run=true`。预览会返回：
+
+- 当前目标是否存在；
+- 当前目标 SHA-256；
+- 快照 SHA-256；
+- 正式恢复是否必须提供 `expected_current_sha256`；
+- 是否会创建撤销用安全快照。
+
+```json
+{
+  "snapshot_id": "snapshot:123"
+}
+```
+
+若目标文件仍存在，正式恢复必须把预览返回的当前哈希原样传回：
+
+```json
+{
+  "snapshot_id": "snapshot:123",
+  "dry_run": false,
+  "expected_current_sha256": "<current sha256>"
+}
+```
+
+哈希不一致时返回 `FILE_CONFLICT`，不会覆盖目标。正式覆盖前，当前目标会先保存为新的安全快照，成功结果返回 `safety_snapshot_id`，因此恢复操作本身仍可撤销。若目标已经不存在，可不提供当前哈希；恢复仍使用临时文件和原子替换。首版快照恢复只支持普通文件，不恢复目录快照。
+
+源快照在恢复后保持 `active`，可以重复使用，直到显式清理或保留策略清理。
+
+### 恢复回收站条目
+
+回收站恢复同样默认 dry-run：
+
+```json
+{
+  "trash_id": "trash:456"
+}
+```
+
+预览返回目标冲突和是否可执行。正式恢复：
+
+```json
+{
+  "trash_id": "trash:456",
+  "dry_run": false
+}
+```
+
+只会恢复到数据库记录的原 Root 和相对路径，文件和目录都支持。目标已存在时拒绝恢复，不覆盖现有内容。成功后条目状态变为 `restored`。原有 `wb_restore_deleted` 继续接受原始绝对路径以保持兼容，但会同步标记实际选中的 `trash:<id>` 已恢复；新调用应优先使用稳定 ID。
+
+### 精确清理
+
+`wb_cleanup_recovery_items` 最多接受 100 个明确 ID，并默认 dry-run：
+
+```json
+{
+  "item_ids": ["snapshot:123", "trash:456"]
+}
+```
+
+正式执行必须显式设置：
+
+```json
+{
+  "item_ids": ["snapshot:123", "trash:456"],
+  "dry_run": false
+}
+```
+
+所有 ID 会先完整预检；存在未知 ID、重复 ID 或数量超限时，不会开始处理任何条目。`active` 条目删除内部文件并记录 `cleaned`；内部文件已经缺失的 `missing` 条目也可只清理历史状态。`restored` 或已经 `cleaned` 的条目会跳过，不会触碰当前工作区文件。
+
+内部存储路径必须位于 WorkspaceBridge 自己管理的 snapshot/trash 目录，符号链接、越界路径以及把 snapshots 子树伪装成 trash 的记录都不会被恢复或删除。清理是显式永久操作，不允许放入 `wb_batch`；只读的列表和详情可放入并行 Batch。恢复工具可进入顺序 Batch 或显式配置工作流，但仍经过目标 Root 的写权限、路径和审计检查。
+
+`RECOVERY_ITEM_NOT_FOUND` 表示稳定 ID 不存在；条目存在但状态不可恢复时使用普通参数错误。若恢复过程中最终审计写入失败，文件和状态会尽力回滚；永久清理是逐条尽力执行，个别失败返回 `partial` 和失败列表。精确清理属于持久化 `maintenance` 任务，预览阶段为 `phase=previewed`，正式执行的 counts 会进入任务摘要。
+
+保留策略清理与精确清理都不再删除原 SQLite 历史行：快照记录保存 `snapshot_removed_at/request_id`，回收站记录保存 `restored_at/request_id` 或 `purged_at/request_id`。因此后续仍可区分“已经恢复”和“已经清理”。对应审计事件会公开 `snapshot_status` 或 `recovery_status`，但不会公开内部路径。由请求 ID、时间和原始文件名派生的状态文件名会对整体进行 Windows/POSIX 安全转换并限制为 120 字符。
+
 ## 状态存储与保留策略
 
 - `wb_get_storage_status`
@@ -376,7 +500,7 @@ extract_archive
 - 当前活动日志 `workspace-bridge.log` 始终受保护；
 - 仍被保留后台 Job 或统一任务记录引用的 `result_ref` 不会删除；
 - 若同一次调用同时清理旧 Job、旧任务与旧结果，只有计划删除的 Job/任务不再保护其结果；任一拥有者清理失败时，对应结果会继续保留；
-- 删除快照后会将审计数据库中的 `snapshot_path` 置空；删除回收站条目后会移除对应的恢复记录；
+- 删除快照后会将 `snapshot_path` 置空并记录清理时间/请求 ID；删除回收站条目后保留原恢复记录，并标记 `purged_at/purged_request_id`；
 - `retention.enabled=false` 时，即使显式设置 `dry_run=false`，工具也只返回 `status=disabled`，不会删除任何内容。
 
 清理按 `jobs → tasks → results → snapshots → trash → logs` 顺序执行，但不是跨分类事务。个别条目删除失败时会返回 `status=partial` 和失败列表，已成功删除的其他条目不会自动恢复。`wb_cleanup_storage` 不允许嵌入 `wb_batch`；只读的 `wb_get_storage_status` 可用于顺序或并行 Batch。

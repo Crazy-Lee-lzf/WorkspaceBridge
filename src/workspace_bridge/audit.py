@@ -35,6 +35,28 @@ class AuditLogger:
             os.makedirs(parent, exist_ok=True)
         with self._lock, self._connect() as connection:
             connection.executescript(SCHEMA)
+            self._ensure_column(connection, "file_changes", "snapshot_removed_at", "REAL")
+            self._ensure_column(
+                connection, "file_changes", "snapshot_removed_request_id", "TEXT"
+            )
+            self._ensure_column(connection, "deleted_items", "restored_at", "REAL")
+            self._ensure_column(
+                connection, "deleted_items", "restored_request_id", "TEXT"
+            )
+            self._ensure_column(connection, "deleted_items", "purged_at", "REAL")
+            self._ensure_column(
+                connection, "deleted_items", "purged_request_id", "TEXT"
+            )
+
+    @staticmethod
+    def _ensure_column(
+        connection: sqlite3.Connection, table: str, column: str, definition: str
+    ) -> None:
+        columns = {
+            str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")
+        }
+        if column not in columns:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30)
@@ -144,9 +166,9 @@ class AuditLogger:
         old_hash: str | None = None,
         new_hash: str | None = None,
         snapshot_path: str | None = None,
-    ) -> None:
+    ) -> int:
         with self._lock, self._connect() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 INSERT INTO file_changes
                     (request_id, root, relative_path, operation, old_hash,
@@ -164,6 +186,7 @@ class AuditLogger:
                     time.time(),
                 ),
             )
+            return int(cursor.lastrowid or 0)
 
     def log_deleted_item(
         self,
@@ -172,9 +195,9 @@ class AuditLogger:
         trash_path: str,
         root: str,
         relative_path: str,
-    ) -> None:
+    ) -> int:
         with self._lock, self._connect() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 INSERT INTO deleted_items
                     (request_id, original_path, trash_path, root, relative_path, timestamp)
@@ -189,6 +212,7 @@ class AuditLogger:
                     time.time(),
                 ),
             )
+            return int(cursor.lastrowid or 0)
 
     def log_artifact(
         self,
@@ -217,35 +241,116 @@ class AuditLogger:
                 ),
             )
 
-    def remove_snapshot_records(self, snapshot_paths: list[str]) -> int:
+    def remove_snapshot_records(
+        self, snapshot_paths: list[str], request_id: str | None = None
+    ) -> int:
         if not snapshot_paths:
             return 0
         placeholders = ",".join("?" for _ in snapshot_paths)
+        now = time.time()
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
-                f"UPDATE file_changes SET snapshot_path = NULL WHERE snapshot_path IN ({placeholders})",
-                snapshot_paths,
+                f"""
+                UPDATE file_changes
+                SET snapshot_path = NULL,
+                    snapshot_removed_at = COALESCE(snapshot_removed_at, ?),
+                    snapshot_removed_request_id = COALESCE(snapshot_removed_request_id, ?)
+                WHERE snapshot_path IN ({placeholders})
+                """,
+                [now, request_id, *snapshot_paths],
             )
             return int(cursor.rowcount or 0)
 
-    def remove_deleted_records(self, trash_paths: list[str]) -> int:
+    def remove_deleted_records(
+        self, trash_paths: list[str], request_id: str | None = None
+    ) -> int:
         if not trash_paths:
             return 0
         placeholders = ",".join("?" for _ in trash_paths)
+        now = time.time()
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
-                f"DELETE FROM deleted_items WHERE trash_path IN ({placeholders})",
-                trash_paths,
+                f"""
+                UPDATE deleted_items
+                SET purged_at = COALESCE(purged_at, ?),
+                    purged_request_id = COALESCE(purged_request_id, ?)
+                WHERE trash_path IN ({placeholders})
+                  AND restored_at IS NULL
+                  AND purged_at IS NULL
+                """,
+                [now, request_id, *trash_paths],
             )
             return int(cursor.rowcount or 0)
 
-    def find_latest_deleted(self, original_path: str) -> tuple[str, str, str] | None:
+    def mark_snapshot_cleaned(self, source_id: int, request_id: str) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE file_changes
+                SET snapshot_path = NULL,
+                    snapshot_removed_at = COALESCE(snapshot_removed_at, ?),
+                    snapshot_removed_request_id = COALESCE(snapshot_removed_request_id, ?)
+                WHERE id = ? AND snapshot_removed_at IS NULL
+                """,
+                (time.time(), request_id, source_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def mark_deleted_restored(self, source_id: int, request_id: str) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE deleted_items
+                SET restored_at = COALESCE(restored_at, ?),
+                    restored_request_id = COALESCE(restored_request_id, ?)
+                WHERE id = ? AND restored_at IS NULL AND purged_at IS NULL
+                """,
+                (time.time(), request_id, source_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def mark_deleted_cleaned(self, source_id: int, request_id: str) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE deleted_items
+                SET purged_at = COALESCE(purged_at, ?),
+                    purged_request_id = COALESCE(purged_request_id, ?)
+                WHERE id = ? AND restored_at IS NULL AND purged_at IS NULL
+                """,
+                (time.time(), request_id, source_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def undo_deleted_restored(self, source_id: int, request_id: str) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE deleted_items
+                SET restored_at = NULL, restored_request_id = NULL
+                WHERE id = ? AND restored_request_id = ? AND purged_at IS NULL
+                """,
+                (source_id, request_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def remove_file_change(self, source_id: int, request_id: str) -> int:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM file_changes WHERE id = ? AND request_id = ?",
+                (source_id, request_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def find_latest_deleted(self, original_path: str) -> tuple[int, str, str, str] | None:
         with self._lock, self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT trash_path, root, relative_path
+                SELECT id, trash_path, root, relative_path
                 FROM deleted_items
                 WHERE original_path = ?
+                  AND restored_at IS NULL
+                  AND purged_at IS NULL
                 ORDER BY timestamp DESC
                 LIMIT 1
                 """,
@@ -253,7 +358,7 @@ class AuditLogger:
             ).fetchone()
         if row is None:
             return None
-        return str(row[0]), str(row[1]), str(row[2])
+        return int(row[0]), str(row[1]), str(row[2]), str(row[3])
 
     def _sanitize(self, value: Any, key: str = "") -> Any:
         if key and any(marker in key.upper() for marker in self._SENSITIVE_MARKERS):
@@ -301,6 +406,8 @@ CREATE TABLE IF NOT EXISTS file_changes (
     old_hash TEXT,
     new_hash TEXT,
     snapshot_path TEXT,
+    snapshot_removed_at REAL,
+    snapshot_removed_request_id TEXT,
     timestamp REAL NOT NULL
 );
 
@@ -311,6 +418,10 @@ CREATE TABLE IF NOT EXISTS deleted_items (
     trash_path TEXT NOT NULL,
     root TEXT NOT NULL,
     relative_path TEXT NOT NULL,
+    restored_at REAL,
+    restored_request_id TEXT,
+    purged_at REAL,
+    purged_request_id TEXT,
     timestamp REAL NOT NULL
 );
 

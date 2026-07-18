@@ -116,6 +116,7 @@ class AuditHistoryTools:
             NULL AS artifact_sha256,
             NULL AS file_count,
             0 AS duplicate_delete,
+            NULL AS recovery_status,
             r.timestamp AS timestamp
         FROM requests r
 
@@ -126,7 +127,7 @@ class AuditHistoryTools:
             tc.relative_path, NULL, tc.risk_level, tc.exit_code,
             tc.duration_ms, tc.file_hash, tc.error_code, tc.file_size,
             NULL, NULL, NULL, NULL, tc.command_summary,
-            NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, tc.timestamp
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, tc.timestamp
         FROM tool_calls tc
 
         UNION ALL
@@ -135,7 +136,13 @@ class AuditHistoryTools:
             'file_change', fc.id, fc.request_id, rt.tool_name, fc.root,
             fc.relative_path, fc.operation, NULL, NULL, NULL, NULL, NULL,
             NULL, fc.old_hash, fc.new_hash, fc.snapshot_path, NULL, NULL,
-            NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, fc.timestamp
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0,
+            CASE
+                WHEN fc.snapshot_removed_at IS NOT NULL THEN 'cleaned'
+                WHEN fc.snapshot_path IS NOT NULL THEN 'active'
+                ELSE NULL
+            END,
+            fc.timestamp
         FROM file_changes fc
         LEFT JOIN request_tools rt ON rt.request_id = fc.request_id
 
@@ -155,6 +162,11 @@ class AuditHistoryTools:
                   AND fc.relative_path = di.relative_path
                   AND fc.operation = 'delete'
             ) THEN 1 ELSE 0 END,
+            CASE
+                WHEN di.purged_at IS NOT NULL THEN 'cleaned'
+                WHEN di.restored_at IS NOT NULL THEN 'restored'
+                ELSE 'active'
+            END,
             di.timestamp
         FROM deleted_items di
         LEFT JOIN request_tools rt ON rt.request_id = di.request_id
@@ -167,7 +179,7 @@ class AuditHistoryTools:
             NULL, 'create_archive', 'low', NULL, NULL, a.sha256, NULL,
             a.size, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             a.artifact_path, a.format, a.size, a.sha256, a.file_count,
-            0, a.timestamp
+            0, NULL, a.timestamp
         FROM artifacts a
         LEFT JOIN request_tools rt ON rt.request_id = a.request_id
     )
@@ -548,7 +560,9 @@ class AuditHistoryTools:
             "old_hash": row["old_hash"],
             "new_hash": row["new_hash"],
             "snapshot_available": bool(row["snapshot_path"]),
+            "snapshot_status": row["recovery_status"] if event_type == "file_change" else None,
             "recoverable_recorded": event_type == "deleted_item" and bool(row["trash_path"]),
+            "recovery_status": row["recovery_status"] if event_type == "deleted_item" else None,
             "timestamp": float(row["timestamp"]),
             "timestamp_iso": self._timestamp_iso(row["timestamp"]),
             "status": "recorded",

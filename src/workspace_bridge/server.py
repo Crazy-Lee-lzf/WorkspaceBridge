@@ -33,6 +33,12 @@ from .configured_workflows import ConfiguredWorkflowManager
 from .jobs import JobManager
 from .output import RETURN_MODES
 from .project_context import ProjectContextTools
+from .recovery import (
+    RECOVERY_ITEM_TYPES,
+    RECOVERY_STATUSES,
+    RecoveryItemNotFound,
+    RecoveryManager,
+)
 from .results import ResultStore
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
@@ -52,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "wb_get_tool_help", "description": "List public tools or return detailed usage, parameters, call templates, and JSON Schema for one tool.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "description": "Exact public wb_* tool name for detailed help."}, "query": {"type": "string", "maxLength": 200, "description": "Case-insensitive catalog search across tool name, category, and description."}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}}},
+    {"name": "wb_get_tool_help", "description": "List public tools or return detailed usage, parameters, call templates, and JSON Schema for one tool.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "description": "Exact public wb_* tool name for detailed help."}, "query": {"type": "string", "maxLength": 200, "description": "Case-insensitive catalog search across tool name, category, and description."}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100}}}},
     {"name": "wb_list_audit_events", "description": "List bounded sanitized audit events across requests, tool calls, file changes, deletions, and artifacts.", "inputSchema": {"type": "object", "properties": {"event_types": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(EVENT_TYPES)}}, "tools": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string"}}, "task_id": {"type": "string"}, "request_id": {"type": "string"}, "root": {"type": "string"}, "path_prefix": {"type": "string"}, "risk_levels": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(RISK_LEVELS)}}, "errors_only": {"type": "boolean", "default": False}, "since": {"type": "number", "minimum": 0}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}}},
     {"name": "wb_get_audit_event", "description": "Get one sanitized audit event by stable event_type:numeric_id identifier.", "inputSchema": {"type": "object", "properties": {"event_id": {"type": "string", "pattern": "^(request|tool_call|file_change|deleted_item|artifact):[0-9]+$"}}, "required": ["event_id"]}},
     {"name": "wb_list_file_changes", "description": "List bounded file-change history by root, path, operation, task, request, or time range.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string"}, "path": {"type": "string"}, "path_prefix": {"type": "string"}, "operations": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string"}}, "task_id": {"type": "string"}, "request_id": {"type": "string"}, "since": {"type": "number", "minimum": 0}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}}},
@@ -60,6 +66,11 @@ TOOL_DEFINITIONS = [
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_storage_status", "description": "Inspect service-owned state storage and retention candidates without deleting anything.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "tasks", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
+    {"name": "wb_list_recovery_items", "description": "List bounded snapshot and trash recovery items by stable ID, state, path, request, task, or time.", "inputSchema": {"type": "object", "properties": {"item_types": {"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(RECOVERY_ITEM_TYPES)}, "default": list(RECOVERY_ITEM_TYPES)}, "statuses": {"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(RECOVERY_STATUSES)}, "default": ["active", "missing"]}, "root": {"type": "string"}, "path": {"type": "string"}, "path_prefix": {"type": "string"}, "task_id": {"type": "string"}, "request_id": {"type": "string"}, "since": {"type": "number", "minimum": 0}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}}},
+    {"name": "wb_get_recovery_item", "description": "Get one snapshot or trash recovery item by stable snapshot:numeric_id or trash:numeric_id identifier.", "inputSchema": {"type": "object", "properties": {"item_id": {"type": "string", "pattern": "^(snapshot|trash):[0-9]+$"}}, "required": ["item_id"]}},
+    {"name": "wb_restore_snapshot", "description": "Preview or restore one recovery file snapshot. Existing targets require an exact current SHA-256 and are safety-snapshotted first.", "inputSchema": {"type": "object", "properties": {"snapshot_id": {"type": "string", "pattern": "^snapshot:[0-9]+$"}, "dry_run": {"type": "boolean", "default": True}, "expected_current_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}}, "required": ["snapshot_id"]}},
+    {"name": "wb_restore_trash_item", "description": "Preview or restore one recovery trash item to its recorded root-relative path when the destination is absent.", "inputSchema": {"type": "object", "properties": {"trash_id": {"type": "string", "pattern": "^trash:[0-9]+$"}, "dry_run": {"type": "boolean", "default": True}}, "required": ["trash_id"]}},
+    {"name": "wb_cleanup_recovery_items", "description": "Preview or permanently clean up to 100 explicitly selected snapshot or trash item IDs.", "inputSchema": {"type": "object", "properties": {"item_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "pattern": "^(snapshot|trash):[0-9]+$"}}, "dry_run": {"type": "boolean", "default": True}}, "required": ["item_ids"]}},
     {"name": "wb_get_task", "description": "Get one persisted unified task state by task_id.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]}},
     {"name": "wb_list_tasks", "description": "List persisted unified tasks with bounded status and type filters.", "inputSchema": {"type": "object", "properties": {"statuses": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": list(TASK_STATUSES)}}, "task_types": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": list(TASK_TYPES)}}, "active_only": {"type": "boolean", "default": False}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}}},
     {"name": "wb_wait_task", "description": "Wait for any unified task to reach a terminal state or for the wait timeout to expire.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 120}}, "required": ["task_id"]}},
@@ -117,6 +128,7 @@ TRACKED_TASK_TOOLS = {
     "wb_batch": "batch",
     "wb_apply_changes": "transaction",
     "wb_cleanup_storage": "maintenance",
+    "wb_cleanup_recovery_items": "maintenance",
 }
 
 
@@ -148,9 +160,10 @@ class WorkspaceBridgeServer:
             config, self.audit, self.job_manager, self.task_manager
         )
         self.audit_history = AuditHistoryTools(self.audit, self.task_manager)
+        self.recovery_manager = RecoveryManager(config, self.audit, self.task_manager)
         batch_allowed_tools = set(TOOL_NAMES) - {
             "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
-            "wb_cleanup_storage", "wb_wait_task", "wb_cancel_task",
+            "wb_cleanup_storage", "wb_cleanup_recovery_items", "wb_wait_task", "wb_cancel_task",
         }
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
@@ -230,7 +243,7 @@ class WorkspaceBridgeServer:
                     request_id,
                     params.get("tool"),
                     params.get("query"),
-                    params.get("limit", 50),
+                    params.get("limit", 100),
                 )
             elif tool_name == "wb_list_audit_events":
                 result = self.audit_history.list_audit_events(
@@ -285,6 +298,42 @@ class WorkspaceBridgeServer:
                     params.get("categories"),
                     params.get("dry_run", True),
                     params.get("max_items"),
+                )
+            elif tool_name == "wb_list_recovery_items":
+                result = self.recovery_manager.list_items(
+                    request_id,
+                    item_types=params.get("item_types"),
+                    statuses=params.get("statuses"),
+                    root=params.get("root"),
+                    path=params.get("path"),
+                    path_prefix=params.get("path_prefix"),
+                    task_id=params.get("task_id"),
+                    request_id=params.get("request_id"),
+                    since=params.get("since"),
+                    until=params.get("until"),
+                    limit=params.get("limit", 50),
+                    offset=params.get("offset", 0),
+                )
+            elif tool_name == "wb_get_recovery_item":
+                result = self.recovery_manager.get_item(request_id, params["item_id"])
+            elif tool_name == "wb_restore_snapshot":
+                result = self.recovery_manager.restore_snapshot(
+                    request_id,
+                    params["snapshot_id"],
+                    dry_run=params.get("dry_run", True),
+                    expected_current_sha256=params.get("expected_current_sha256"),
+                )
+            elif tool_name == "wb_restore_trash_item":
+                result = self.recovery_manager.restore_trash_item(
+                    request_id,
+                    params["trash_id"],
+                    dry_run=params.get("dry_run", True),
+                )
+            elif tool_name == "wb_cleanup_recovery_items":
+                result = self.recovery_manager.cleanup_items(
+                    request_id,
+                    params["item_ids"],
+                    dry_run=params.get("dry_run", True),
                 )
             elif tool_name == "wb_get_task":
                 result = self.task_manager.get_task(params["task_id"])
@@ -455,6 +504,15 @@ class WorkspaceBridgeServer:
                 tool_name, ErrorCode.AUDIT_EVENT_NOT_FOUND, str(exc), request_id,
                 duration_ms, task_id,
             )
+        except RecoveryItemNotFound as exc:
+            duration_ms = int((time.time() - started) * 1000)
+            self._audit_failed_call(
+                request_id, tool_name, params, ErrorCode.RECOVERY_ITEM_NOT_FOUND, duration_ms
+            )
+            return self._error(
+                tool_name, ErrorCode.RECOVERY_ITEM_NOT_FOUND, str(exc), request_id,
+                duration_ms, task_id,
+            )
         except ValueError as exc:
             message = str(exc)
             self.task_manager.fail(task_id, message)
@@ -534,6 +592,9 @@ class WorkspaceBridgeServer:
             "wb_run_shell",
             "wb_apply_changes",
             "wb_cleanup_storage",
+            "wb_restore_snapshot",
+            "wb_restore_trash_item",
+            "wb_cleanup_recovery_items",
         }:
             return "high"
         if tool_name in {
@@ -597,6 +658,15 @@ class WorkspaceBridgeServer:
                 "max_limit": AuditHistoryTools.MAX_LIMIT,
                 "max_offset": AuditHistoryTools.MAX_OFFSET,
                 "request_values_redacted": True,
+                "internal_storage_paths_hidden": True,
+            },
+            "recovery_management": {
+                "item_types": list(RECOVERY_ITEM_TYPES),
+                "statuses": list(RECOVERY_STATUSES),
+                "max_limit": RecoveryManager.MAX_LIMIT,
+                "max_offset": RecoveryManager.MAX_OFFSET,
+                "max_cleanup_items": RecoveryManager.MAX_CLEANUP_ITEMS,
+                "dry_run_by_default": True,
                 "internal_storage_paths_hidden": True,
             },
             "storage_retention": {

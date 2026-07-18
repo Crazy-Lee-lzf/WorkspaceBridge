@@ -238,7 +238,7 @@ class StorageManager:
                     )
                     continue
                 try:
-                    self._delete_entry(entry)
+                    self._delete_entry(entry, request_id)
                     deleted.append(entry)
                 except Exception as exc:  # pragma: no cover - exercised through injected failures
                     failures.append(self._failure(entry, exc))
@@ -546,13 +546,17 @@ class StorageManager:
             self._delete_path(path)
         self.task_manager.forget_task(entry.task_id)
 
-    def _delete_entry(self, entry: StorageEntry) -> None:
+    def _delete_entry(self, entry: StorageEntry, request_id: str) -> None:
         for path in entry.paths:
             self._delete_path(path)
         if entry.category == "snapshots":
-            self.audit.remove_snapshot_records([str(path) for path in entry.paths])
+            self.audit.remove_snapshot_records(
+                [str(path) for path in entry.paths], request_id=request_id
+            )
         elif entry.category == "trash":
-            self.audit.remove_deleted_records([str(path) for path in entry.paths])
+            self.audit.remove_deleted_records(
+                [str(path) for path in entry.paths], request_id=request_id
+            )
 
     @staticmethod
     def _delete_path(path: Path) -> None:

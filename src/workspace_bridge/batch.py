@@ -32,6 +32,8 @@ class BatchExecutor:
         "wb_get_audit_event",
         "wb_list_file_changes",
         "wb_get_task_history",
+        "wb_list_recovery_items",
+        "wb_get_recovery_item",
         "wb_get_system_info",
         "wb_get_storage_status",
         "wb_list_workflows",

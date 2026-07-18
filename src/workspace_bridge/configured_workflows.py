@@ -76,7 +76,14 @@ class ConfiguredWorkflowManager:
         "wb_run_process",
         "wb_run_shell",
     }
-    HIGH_RISK_TOOLS = {"wb_delete_path", "wb_restore_deleted", "wb_stop_job"}
+    HIGH_RISK_TOOLS = {
+        "wb_delete_path",
+        "wb_restore_deleted",
+        "wb_restore_snapshot",
+        "wb_restore_trash_item",
+        "wb_cleanup_recovery_items",
+        "wb_stop_job",
+    }
     _NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
     _INPUT_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 

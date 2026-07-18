@@ -288,7 +288,7 @@ def test_audit_history_tools_are_exposed_helped_batch_safe_and_indexed(config) -
         "wb_get_task_history",
     }
     assert names <= set(TOOL_NAMES)
-    assert len(TOOL_DEFINITIONS) == 49
+    assert len(TOOL_DEFINITIONS) == 54
     task_history_definition = next(
         item for item in TOOL_DEFINITIONS if item["name"] == "wb_get_task_history"
     )
