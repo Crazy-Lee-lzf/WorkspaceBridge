@@ -13,7 +13,17 @@ from typing import Optional
 
 import psutil
 
+from .output import DEFAULT_TAIL_CHARS, tail_text, validate_positive_limit, validate_return_mode
 from .schemas import JobResult, JobStatus
+
+_ACTIVE_STATUSES = {JobStatus.QUEUED.value, JobStatus.RUNNING.value}
+_TERMINAL_STATUSES = {
+    JobStatus.SUCCEEDED.value,
+    JobStatus.FAILED.value,
+    JobStatus.CANCELLED.value,
+    JobStatus.TIMED_OUT.value,
+    JobStatus.INTERRUPTED.value,
+}
 
 
 def _terminate_process_tree(pid: int) -> None:
@@ -52,6 +62,7 @@ class JobManager:
         self.max_stderr = max_stderr
         self.kill_tree = kill_tree
         self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
         self._jobs: dict[str, dict] = {}
         self._processes: dict[str, subprocess.Popen] = {}
         os.makedirs(self.job_dir, exist_ok=True)
@@ -64,7 +75,7 @@ class JobManager:
         for file_path in Path(self.job_dir).glob("job_*.json"):
             try:
                 job = json.loads(file_path.read_text(encoding="utf-8"))
-                if job.get("status") in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}:
+                if job.get("status") in _ACTIVE_STATUSES:
                     job["status"] = JobStatus.INTERRUPTED.value
                     job["finished_at"] = time.time()
                     self._save_job(job)
@@ -83,7 +94,7 @@ class JobManager:
         with self._lock:
             running = sum(
                 1 for job in self._jobs.values()
-                if job.get("status") in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
+                if job.get("status") in _ACTIVE_STATUSES
             )
             if running >= self.max_parallel:
                 raise RuntimeError(f"Max parallel jobs ({self.max_parallel}) reached")
@@ -131,6 +142,7 @@ class JobManager:
             job["status"] = JobStatus.RUNNING.value
             job["started_at"] = time.time()
             self._save_job(job)
+            self._condition.notify_all()
 
         exit_code = -1
         status = JobStatus.FAILED.value
@@ -166,6 +178,7 @@ class JobManager:
                 job["finished_at"] = time.time()
                 self._save_job(job)
             self._processes.pop(job_id, None)
+            self._condition.notify_all()
 
     def _kill_process(self, job_id: str) -> None:
         process = self._processes.get(job_id)
@@ -184,27 +197,77 @@ class JobManager:
                     pass
 
     def get_status(self, job_id: str) -> Optional[JobResult]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return None
-        result = JobResult(
-            job_id=job["job_id"],
-            status=JobStatus(job["status"]),
-            command_summary=job["command_summary"],
-            root=job["root"],
-            created_at=job["created_at"],
-            started_at=job.get("started_at"),
-            finished_at=job.get("finished_at"),
-            exit_code=job.get("exit_code"),
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            result = JobResult(
+                job_id=job["job_id"],
+                status=JobStatus(job["status"]),
+                command_summary=job["command_summary"],
+                root=job["root"],
+                created_at=job["created_at"],
+                started_at=job.get("started_at"),
+                finished_at=job.get("finished_at"),
+                exit_code=job.get("exit_code"),
+            )
+            if job.get("started_at") and job.get("finished_at"):
+                result.duration_ms = int((job["finished_at"] - job["started_at"]) * 1000)
+            return result
+
+    def wait_job(self, job_id: str, timeout_sec: int = 120,
+                 return_mode: str = "summary",
+                 tail_chars: int = DEFAULT_TAIL_CHARS) -> Optional[dict]:
+        """Wait for a job terminal state without consuming another process slot."""
+        mode = validate_return_mode(return_mode)
+        timeout = validate_positive_limit(timeout_sec, "timeout_sec", self.max_timeout)
+        tail_limit = validate_positive_limit(
+            tail_chars, "tail_chars", max(self.max_stdout, self.max_stderr)
         )
-        if job.get("started_at") and job.get("finished_at"):
-            result.duration_ms = int((job["finished_at"] - job["started_at"]) * 1000)
+        started = time.monotonic()
+        deadline = started + timeout
+
+        with self._condition:
+            if job_id not in self._jobs:
+                return None
+            while self._jobs[job_id].get("status") in _ACTIVE_STATUSES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._condition.wait(timeout=remaining)
+            current_status = self._jobs[job_id].get("status")
+
+        status = self.get_status(job_id)
+        if status is None:
+            return None
+        wait_timed_out = current_status in _ACTIVE_STATUSES
+        result = status.model_dump()
+        result.update(
+            {
+                "terminal": current_status in _TERMINAL_STATUSES,
+                "wait_timed_out": wait_timed_out,
+                "job_timed_out": current_status == JobStatus.TIMED_OUT.value,
+                "waited_ms": int((time.monotonic() - started) * 1000),
+                "return_mode": mode,
+            }
+        )
+        include_logs = mode in {"full", "tail"} or (
+            mode == "errors" and current_status != JobStatus.SUCCEEDED.value
+        )
+        if include_logs:
+            result["logs"] = (
+                self.read_log(job_id)
+                if mode == "full"
+                else self.read_log_tail(job_id, tail_limit)
+            )
         return result
 
     def read_log(self, job_id: str) -> Optional[dict]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            job = dict(job)
         result: dict = {"job_id": job_id, "status": job["status"]}
         for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
             path = Path(job.get(stream, ""))
@@ -223,6 +286,33 @@ class JobManager:
                 result[f"{key}_truncated"] = False
         return result
 
+    def read_log_tail(self, job_id: str, tail_chars: int = DEFAULT_TAIL_CHARS) -> Optional[dict]:
+        """Read bounded stdout and stderr tails for a job."""
+        limit = validate_positive_limit(
+            tail_chars, "tail_chars", max(self.max_stdout, self.max_stderr)
+        )
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            job = dict(job)
+        result: dict = {"job_id": job_id, "status": job["status"]}
+        for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
+            path = Path(job.get(stream, ""))
+            if not path.is_file():
+                result[key] = None
+                result[f"{key}_chars"] = 0
+                result[f"{key}_returned_chars"] = 0
+                result[f"{key}_truncated"] = False
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+            returned = tail_text(content, limit)
+            result[key] = returned
+            result[f"{key}_chars"] = len(content)
+            result[f"{key}_returned_chars"] = len(returned)
+            result[f"{key}_truncated"] = len(returned) < len(content)
+        return result
+
     def stop_job(self, job_id: str) -> bool:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -232,6 +322,8 @@ class JobManager:
             job["finished_at"] = time.time()
             self._save_job(job)
         self._kill_process(job_id)
+        with self._condition:
+            self._condition.notify_all()
         return True
 
     def list_jobs(self) -> list[dict]:

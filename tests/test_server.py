@@ -96,3 +96,54 @@ def test_compact_process_dispatch_and_invalid_mode(config) -> None:
     assert summary["result"]["last_stdout_line"] == "compact-value"
     assert invalid["ok"] is False
     assert invalid["errors"][0]["code"] == "INVALID_PARAMS"
+
+
+def test_wait_job_is_exposed_dispatched_and_excluded_from_batch(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    started = server.dispatch(
+        "req_start_wait",
+        "wb_start_job",
+        {
+            "root": "workspace",
+            "command": {
+                "executable": sys.executable,
+                "args": ["-c", "print('wait-server-ok')"],
+            },
+            "timeout_sec": 5,
+        },
+    )
+    assert started["ok"] is True
+    job_id = started["result"]["job_id"]
+
+    waited = server.dispatch(
+        "req_wait",
+        "wb_wait_job",
+        {
+            "job_id": job_id,
+            "timeout_sec": 5,
+            "return_mode": "tail",
+            "tail_chars": 100,
+        },
+    )
+    batched = server.dispatch(
+        "req_batch_wait",
+        "wb_batch",
+        {
+            "operations": [
+                {
+                    "id": "wait",
+                    "tool": "wb_wait_job",
+                    "arguments": {"job_id": job_id, "timeout_sec": 1},
+                }
+            ]
+        },
+    )
+
+    assert "wb_wait_job" in TOOL_NAMES
+    assert waited["ok"] is True
+    assert waited["result"]["status"] == "succeeded"
+    assert waited["result"]["wait_timed_out"] is False
+    assert "wait-server-ok" in waited["result"]["logs"]["stdout"]
+    assert batched["ok"] is False
+    assert "unknown batch tool" in batched["errors"][0]["message"]
+    assert server._capabilities()["limits"]["max_wait_job_sec"] == config.execution.max_timeout_sec

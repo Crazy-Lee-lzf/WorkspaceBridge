@@ -17,7 +17,7 @@ The Chinese README is the default project overview. This English version is prov
 - Pure-Python unified diff application without external `patch.exe`
 - Cross-platform file discovery and text search with optional ripgrep acceleration
 - Windows-safe process execution, timeouts, and process-tree cleanup
-- Persistent background jobs with captured logs
+- Persistent background jobs with captured logs and condition-based waiting without repeated polling
 - Server-side `wb_batch` execution to reduce MCP round trips in multi-step workflows
 - Multi-file and line-range reads with bounded aggregate output
 - Compact `full`, `summary`, `tail`, and `errors` modes for process, search, project inspection, and Git diff output

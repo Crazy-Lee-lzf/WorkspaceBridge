@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 32 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -122,10 +122,24 @@ WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
 - `wb_run_shell`
 - `wb_start_job`
 - `wb_get_job_status`
+- `wb_wait_job`
 - `wb_read_job_log`
 - `wb_stop_job`
 
 能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。进程结果始终提供退出码、耗时、超时状态、stdout/stderr 字符数与行数以及最后一条有效输出；选择紧凑模式时不需要先返回完整日志。
+
+`wb_wait_job` 用一次有超时的等待替代连续调用 `wb_get_job_status`。等待期间使用条件变量，不占用额外后台任务执行槽位；MCP 服务会在线程中执行等待，不阻塞其他工具请求。
+
+```json
+{
+  "job_id": "job_123456789abc",
+  "timeout_sec": 120,
+  "return_mode": "tail",
+  "tail_chars": 4000
+}
+```
+
+结果中的 `wait_timed_out=true` 表示本次等待时间已到，但任务仍处于 `queued` 或 `running`，任务不会因此被取消；`job_timed_out=true` 表示任务自身超过了 `wb_start_job` 设置的执行超时。`full` 返回现有完整日志结构，`tail` 返回有界日志尾部，`errors` 只在任务未成功时附带日志尾部，`summary` 不返回日志正文。`wb_wait_job` 不允许放入 `wb_batch`，避免批处理请求被长时间占用。
 
 ## Git 读取
 

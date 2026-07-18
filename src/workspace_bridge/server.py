@@ -63,6 +63,7 @@ TOOL_DEFINITIONS = [
     {"name": "wb_run_shell", "description": "Run an audited shell command with compact output options.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer", "default": 120}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "full"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}}, "required": ["command"]}},
     {"name": "wb_start_job", "description": "Start a long-running background job. Command may be a shell string or an object with executable and args.", "inputSchema": {"type": "object", "properties": {"command": {}, "root": {"type": "string", "default": "workspace"}, "cwd": {"type": "string", "default": ""}, "timeout_sec": {"type": "integer"}, "env": {"type": "object"}}, "required": ["command"]}},
     {"name": "wb_get_job_status", "description": "Get background job status.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "wb_wait_job", "description": "Wait for a background job to finish or for the wait timeout to expire.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 120}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}}, "required": ["job_id"]}},
     {"name": "wb_read_job_log", "description": "Read captured stdout and stderr for a background job.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
     {"name": "wb_stop_job", "description": "Stop a queued or running background job and its process tree.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
 
@@ -98,7 +99,7 @@ class WorkspaceBridgeServer:
         )
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
-            allowed_tools=set(TOOL_NAMES) - {"wb_batch"},
+            allowed_tools=set(TOOL_NAMES) - {"wb_batch", "wb_wait_job"},
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
         )
@@ -183,6 +184,15 @@ class WorkspaceBridgeServer:
                 if job is None:
                     raise ValueError(f"Job not found: {params['job_id']}")
                 result = job.model_dump()
+            elif tool_name == "wb_wait_job":
+                result = self.job_manager.wait_job(
+                    params["job_id"],
+                    params.get("timeout_sec", 120),
+                    params.get("return_mode", "summary"),
+                    params.get("tail_chars", 4000),
+                )
+                if result is None:
+                    raise ValueError(f"Job not found: {params['job_id']}")
             elif tool_name == "wb_read_job_log":
                 result = self.job_manager.read_log(params["job_id"])
                 if result is None:
@@ -266,6 +276,7 @@ class WorkspaceBridgeServer:
                 "max_timeout_sec": self.config.execution.max_timeout_sec,
                 "max_stdout_chars": self.config.execution.max_stdout_chars,
                 "max_parallel_jobs": self.config.execution.max_parallel_jobs,
+                "max_wait_job_sec": self.config.execution.max_timeout_sec,
                 "max_batch_operations": BatchExecutor.MAX_OPERATIONS,
                 "max_read_files": FileTools.MAX_MULTI_READ_FILES,
                 "snapshot_before_write": self.config.policy.snapshot_before_write,
@@ -385,7 +396,10 @@ def create_server(config: Config) -> Server:
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
-        result = bridge.dispatch(request_id, name, arguments or {})
+        if name == "wb_wait_job":
+            result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
+        else:
+            result = bridge.dispatch(request_id, name, arguments or {})
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2, default=str))]
 
     return server

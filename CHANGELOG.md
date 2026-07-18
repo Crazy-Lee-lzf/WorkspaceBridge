@@ -10,6 +10,7 @@ All notable changes to WorkspaceBridge are documented here.
 - `wb_read_files` for bounded multi-file reads with ordered partial-failure results.
 - `wb_read_file_range` for 1-based inclusive UTF-8 line-range reads with continuation metadata.
 - Compact `full`, `summary`, `tail`, and `errors` output modes for process, Shell, text search, project inspection, and Git diff tools.
+- `wb_wait_job` for condition-based background-job waiting with separate job-timeout and wait-timeout semantics.
 - Process-identity-aware lifecycle management, dynamic readiness checks, and `health.cmd` with a PowerShell fallback wrapper.
 - A repeatable local MCP benchmark for direct calls, sequential batches, and parallel batches.
 
