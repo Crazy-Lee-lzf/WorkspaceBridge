@@ -471,7 +471,16 @@ class TaskManager:
                 if succeeded
                 else "failed"
             )
-            summary = self._select(result, "batch_id", "mode", "duration_ms", "truncated")
+            summary = self._select(
+                result,
+                "batch_id",
+                "mode",
+                "has_dependencies",
+                "has_references",
+                "references_resolved",
+                "duration_ms",
+                "truncated",
+            )
             summary["counts"] = self._clip_value(counts)
             return status, "completed" if status == "succeeded" else status, summary, self._progress_from_counts(counts), result_ref
 

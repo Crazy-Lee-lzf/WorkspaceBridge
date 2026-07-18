@@ -221,7 +221,51 @@ WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 - 依赖 ID 必须存在、不能重复、不能引用自身；
 - 循环依赖会在任何子工具执行前拒绝整个 Batch；
 - 最大节点数和最大依赖深度均为 20；
-- 当前只控制调度与状态传播，不会把前一步结果自动写入后一步 `arguments`。
+- 前序结果只能通过下面的显式引用对象写入后一步 `arguments`，不会执行字符串插值或表达式。
+
+### 前序结果引用
+
+引用对象可以出现在 `arguments` 的任意字典或数组位置：
+
+```json
+{
+  "id": "read",
+  "tool": "wb_read_files",
+  "depends_on": ["find"],
+  "arguments": {
+    "root": "test-workspace",
+    "paths": {
+      "$ref": "find",
+      "path": ["result", "results"],
+      "take": 20,
+      "select": ["path"]
+    }
+  }
+}
+```
+
+字段含义：
+
+- `$ref`：同一 Batch 中的源操作 ID；源操作必须同时直接列在当前节点的 `depends_on` 中；
+- `path`：从源工具统一响应中读取字段，首段必须是 `result`；字符串段读取对象字段，整数段读取数组下标；
+- `take`：可选，只能用于数组，先保留前 1～100 项；
+- `select`：可选，只能用于数组；对每一项读取同一条受限字段路径，常用于把 `[{"path": ...}]` 转成路径字符串数组；
+- `default`：可选；当主 `path` 不存在时使用的字面量，内部不能再包含 `$ref`。
+
+引用只读取源节点未经 Batch `return_mode` 压缩的原始统一响应，但源工具自身选择的 `return_mode`、搜索上限和截断仍然有效。目标工具收到解析后的普通参数后，仍会执行自己的 Schema、Root 权限、路径边界、进程权限和审计检查。引用不会扩大任何权限。
+
+固定边界：
+
+- 每个操作最多 20 个引用；
+- `arguments` 最大嵌套深度 20；
+- `path` 最大 8 段，`select` 最大 4 段；
+- 引用数组最多 100 项；超过时必须显式使用 `take`；
+- 单个解析值序列化后最多 50000 字符；
+- 单个操作全部解析参数序列化后最多 100000 字符。
+
+未知源、未直接声明依赖、非法路径、未知描述符字段或超限参数会在任何子节点执行前让整个 Batch 返回 `INVALID_PARAMS`。描述符通过预检但运行时字段不存在、类型不适合 `take/select` 或值超出大小上限时，只有当前子节点返回 `BATCH_REFERENCE_ERROR`；它的下游节点按正常依赖规则变为 `blocked`。提供 `default` 可以处理允许缺失的主字段。
+
+Batch 顶层结果增加 `has_references` 和 `references_resolved`。实际包含引用的操作会返回 `references_declared` 与 `references_resolved`；阻塞或全局跳过的节点不会解析引用，因此后者为 0。统一任务摘要也保留这些 Batch 引用统计。
 
 节点只有在所有直接依赖均为 `succeeded` 后才执行。结果状态含义：
 

@@ -30,6 +30,7 @@ WorkspaceBridge MCP server
 - `jobs.py`：后台 Job 状态与日志持久化。
 - `tasks.py`：统一任务状态、持久化、Job 适配、等待、筛选和受支持取消。
 - `batch.py`：服务端顺序/只读并行批处理，负责受限依赖图校验、拓扑层调度、失败阻塞传播和输出压缩。
+- `batch_references.py`：Batch 参数中的受限前序结果字段引用、字面量默认值、列表截取/字段选择以及大小和深度限制。
 - `workflows.py`：固定内置项目工作流。
 - `transactions.py`：多文件预检、事务写入和失败回滚。
 - `results.py`：大型结果引用存储与分页读取。
@@ -45,6 +46,8 @@ WorkspaceBridge MCP server
 `WorkspaceBridgeServer.dispatch()` 仅为顶层的耗时或复合工具创建任务记录。工作流和 Batch 的子调用通过带冒号的派生 `request_id` 继续走原工具验证和审计，但不会产生嵌套任务历史。
 
 `BatchExecutor` 在执行前完成全部节点 ID、工具白名单、`depends_on` 引用和循环依赖校验。顺序模式一次执行一个就绪节点；并行模式只并发同一拓扑层中的只读节点。依赖失败不会调用下游工具，而是生成带直接阻塞来源的 `blocked` 结果。
+
+`BatchReferenceResolver` 在图校验后递归预检每个操作参数中的 `$ref` 描述符。引用源必须是直接依赖，路径只能从源统一响应的 `result` 开始。节点就绪后、原工具分发前才解析引用，并把深拷贝后的普通 JSON 值传入原工具；解析错误被包装成子操作级 `BATCH_REFERENCE_ERROR`，不会跳过目标工具原有权限边界。
 
 同步工具开始时写入 `running`，返回后根据工具语义归一化为统一状态；后台 Job 开始时写入 `queued`，并通过 `source_id=job_id` 与 `JobManager` 双向关联。任务记录使用独立 JSON 原子替换持久化，服务启动时加载历史并与现有 Job 状态对账。
 

@@ -10,6 +10,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+from .batch_references import BatchReferenceError, BatchReferenceResolver
+
 DispatchCallable = Callable[[str, str, dict], dict]
 
 
@@ -57,6 +59,7 @@ class BatchExecutor:
         self._allowed_tools = allowed_tools
         self._max_parallel = max(1, max_parallel)
         self._max_output_chars = max(1000, max_output_chars)
+        self._reference_resolver = BatchReferenceResolver()
 
     def execute(self, request_id: str, params: dict) -> dict:
         started = time.perf_counter()
@@ -76,6 +79,7 @@ class BatchExecutor:
         failed = sum(item["status"] == "failed" for item in raw_results)
         skipped = sum(item["status"] == "skipped" for item in raw_results)
         blocked = sum(item["status"] == "blocked" for item in raw_results)
+        references_resolved = sum(item.get("references_resolved", 0) for item in raw_results)
         counts = {
             "total": len(raw_results),
             "succeeded": succeeded,
@@ -90,6 +94,8 @@ class BatchExecutor:
             "stop_on_error": stop_on_error,
             "return_mode": return_mode,
             "has_dependencies": any(operation["depends_on"] for operation in operations),
+            "has_references": any(operation["reference_count"] for operation in operations),
+            "references_resolved": references_resolved,
             "duration_ms": int((time.perf_counter() - started) * 1000),
             "counts": counts,
             "operations": formatted,
@@ -170,6 +176,13 @@ class BatchExecutor:
                     f"operation {operation_id} depends on unknown operations: {', '.join(unknown)}"
                 )
         self._validate_dependency_graph(validated)
+        for operation in validated:
+            operation["reference_count"] = self._reference_resolver.validate_operation(
+                operation["id"],
+                operation["arguments"],
+                operation["depends_on"],
+                known_ids,
+            )
         return mode, stop_on_error, return_mode, validated
 
     def _validate_dependency_graph(self, operations: list[dict]) -> None:
@@ -202,16 +215,30 @@ class BatchExecutor:
         for operation in operations:
             visit(operation["id"])
 
-    def _execute_one(self, parent_request_id: str, operation: dict) -> dict:
+    def _execute_one(
+        self,
+        parent_request_id: str,
+        operation: dict,
+        completed: dict[str, dict],
+    ) -> dict:
+        child_request_id = f"{parent_request_id}:{operation['id']}"
+        try:
+            arguments, references_resolved = self._reference_resolver.resolve(
+                operation["arguments"], completed
+            )
+        except BatchReferenceError as exc:
+            return self._reference_failure_item(operation, child_request_id, str(exc))
         response = self._dispatch(
-            f"{parent_request_id}:{operation['id']}",
+            child_request_id,
             operation["tool"],
-            operation["arguments"],
+            arguments,
         )
         return {
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "references_declared": operation["reference_count"],
+            "references_resolved": references_resolved,
             "status": "succeeded" if response.get("ok") else "failed",
             "response": response,
         }
@@ -260,14 +287,14 @@ class BatchExecutor:
 
             if executable:
                 if mode == "parallel":
-                    items = self._execute_parallel(request_id, executable)
+                    items = self._execute_parallel(request_id, executable, completed)
                     for item in items:
                         completed[item["id"]] = item
                         pending.remove(item["id"])
                     progressed = True
                 else:
                     for operation in executable:
-                        item = self._execute_one(request_id, operation)
+                        item = self._execute_one(request_id, operation, completed)
                         completed[item["id"]] = item
                         pending.remove(item["id"])
                         progressed = True
@@ -283,12 +310,17 @@ class BatchExecutor:
 
         return [completed[operation["id"]] for operation in operations]
 
-    def _execute_parallel(self, request_id: str, operations: list[dict]) -> list[dict]:
+    def _execute_parallel(
+        self,
+        request_id: str,
+        operations: list[dict],
+        completed: dict[str, dict],
+    ) -> list[dict]:
         results: list[dict | None] = [None] * len(operations)
         workers = min(self._max_parallel, len(operations))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wb-batch") as executor:
             futures = {
-                executor.submit(self._execute_one, request_id, operation): index
+                executor.submit(self._execute_one, request_id, operation, completed): index
                 for index, operation in enumerate(operations)
             }
             for future in as_completed(futures):
@@ -306,6 +338,8 @@ class BatchExecutor:
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "references_declared": operation["reference_count"],
+            "references_resolved": 0,
             "status": "blocked",
             "blocked_by": blocked_by,
             "dependency_statuses": {
@@ -322,9 +356,36 @@ class BatchExecutor:
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "references_declared": operation["reference_count"],
+            "references_resolved": 0,
             "status": "skipped",
             "skip_reason": "stop_on_error",
             "response": None,
+        }
+
+    @staticmethod
+    def _reference_failure_item(
+        operation: dict,
+        request_id: str,
+        message: str,
+    ) -> dict:
+        response = {
+            "ok": False,
+            "operation": operation["tool"],
+            "request_id": request_id,
+            "duration_ms": 0,
+            "result": None,
+            "warnings": [],
+            "errors": [{"code": "BATCH_REFERENCE_ERROR", "message": message}],
+        }
+        return {
+            "id": operation["id"],
+            "tool": operation["tool"],
+            "depends_on": operation["depends_on"],
+            "references_declared": operation["reference_count"],
+            "references_resolved": 0,
+            "status": "failed",
+            "response": response,
         }
 
     def _format_result(self, item: dict, return_mode: str) -> dict:
@@ -335,6 +396,9 @@ class BatchExecutor:
         }
         if item.get("depends_on"):
             base["depends_on"] = item["depends_on"]
+        if item.get("references_declared"):
+            base["references_declared"] = item["references_declared"]
+            base["references_resolved"] = item.get("references_resolved", 0)
         for key in ("blocked_by", "dependency_statuses", "skip_reason"):
             if key in item:
                 base[key] = item[key]

@@ -132,6 +132,9 @@ def test_task_result_normalization_and_filters(config) -> None:
         "wb_batch",
         {
             "batch_id": "batch_demo",
+            "has_dependencies": True,
+            "has_references": True,
+            "references_resolved": 1,
             "counts": {
                 "total": 2,
                 "succeeded": 1,
@@ -152,6 +155,8 @@ def test_task_result_normalization_and_filters(config) -> None:
     assert workflow_result["progress"] == {"completed": 3, "total": 3}
     assert batch_result["status"] == "partial"
     assert batch_result["source_id"] == "batch_demo"
+    assert batch_result["summary"]["has_references"] is True
+    assert batch_result["summary"]["references_resolved"] == 1
     assert transaction_result["status"] == "succeeded"
     assert transaction_result["source_id"] == "txn_demo"
     assert transaction_result["phase"] == "validated"
