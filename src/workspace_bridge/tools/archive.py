@@ -127,6 +127,9 @@ class ArchiveTools:
         else:
             self._extract_tar_safe(archive_path, dest_real, max_total)
 
+        self.audit.log_file_change(
+            request_id, root, destination or ".", "extract_archive",
+        )
         self.audit.log_tool_call(request_id, "wb_extract_archive", root=root,
                                  relative_path=destination, risk_level="medium")
         return {"artifact": artifact_name, "extracted_to": destination, "root": root, "extracted": True}

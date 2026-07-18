@@ -28,7 +28,7 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 - 大型进程输出、后台任务日志、文本搜索和 Git Diff 可返回 `result_ref`，再按字符或行范围读取完整存储结果
 - 可选的只读 Git 状态、差异和历史检查
 - ZIP、TAR、TAR.GZ 创建与安全解压
-- 本地 SQLite 审计记录
+- 本地 SQLite 审计记录，并提供有界的审计事件、任务时间线和文件变更历史查询；查询层隐藏正文、环境变量和内部存储绝对路径
 - 带健康检查的 Streamable HTTP MCP 服务
 - 以 `.cmd` 为主的 Windows 管理脚本，并提供可选 PowerShell 备用包装
 

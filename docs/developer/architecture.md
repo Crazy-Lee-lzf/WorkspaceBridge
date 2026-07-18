@@ -40,9 +40,22 @@ WorkspaceBridge MCP server
 - `storage.py`：Job、任务、结果、快照、回收站和日志的保留状态与清理。
 - `tools/git_tools.py`：只读 Git 状态、差异和历史。
 - `tools/archive.py`：安全创建和解压压缩包。
-- `audit.py`：本地 SQLite 审计。
+- `audit.py`：线程安全的本地 SQLite 审计写入、幂等索引初始化和缺失失败记录补写。
+- `audit_history.py`：只读跨表事件查询、参数/命令脱敏、任务请求前缀关联、稳定分页和文件变更聚合。
 - `cli.py`：安装后运行管理入口。
 
+
+## 审计历史查询层
+
+`AuditLogger` 继续负责写入现有 `requests`、`tool_calls`、`file_changes`、`deleted_items` 和 `artifacts` 表，不执行用户查询。`AuditHistoryTools` 使用独立 `PRAGMA query_only=ON` 连接，通过有界 `UNION ALL` 视图生成稳定 `event_type:id` 标识。
+
+任务历史不新增数据库外键。顶层统一任务保存根 `request_id`，工作流和 Batch 子调用沿用 `根请求ID:...`；查询时使用转义后的前缀匹配，并从仍被保留的任务记录反向标注 `task_id`。这种设计保持旧数据库兼容，也意味着任务清理后关联标注会自然消失。
+
+审计列表和文件历史采用 `limit/offset`，同时把首次查询时间固定为 `as_of/until`。客户端分页必须复用返回的 `until`。单次最多 200 条，最大 offset 为 10,000；大范围离线分析应直接使用受控本地数据库副本，而不是不断扩大 MCP 返回。
+
+查询层不得返回请求正文、补丁、环境变量、配置工作流输入值或服务内部快照/回收站绝对路径。命令摘要只能返回经过二次尽力脱敏的有界文本和基于脱敏文本的指纹。所有查询工具继续写入自身请求与低风险工具调用，但当前列表会排除自己的 `request_id`，避免自引用结果。
+
+服务器异常处理通过 `log_tool_failure_if_absent()` 补记未被工具层记录的失败调用；若工具已经记录相同请求和工具名，则不重复插入。文件变更写入现在覆盖复制、移动源/目标、删除、恢复和解压目录级记录。删除同时保留 `deleted_items` 恢复元数据，文件历史查询只对同请求的新双记录去重。
 
 ## 统一任务层
 

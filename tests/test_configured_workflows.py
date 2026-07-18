@@ -553,7 +553,7 @@ def test_workflow_tool_schema_and_parallel_batch_listing(config) -> None:
     })
     server = WorkspaceBridgeServer(config)
 
-    assert len(TOOL_DEFINITIONS) == 45
+    assert len(TOOL_DEFINITIONS) == 49
     workflow_tool = next(item for item in TOOL_DEFINITIONS if item["name"] == "wb_run_workflow")
     assert "enum" not in workflow_tool["inputSchema"]["properties"]["workflow"]
     assert "inputs" in workflow_tool["inputSchema"]["properties"]

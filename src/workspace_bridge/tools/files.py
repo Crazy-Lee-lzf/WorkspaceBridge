@@ -466,6 +466,9 @@ class FileTools:
         self.audit.log_tool_call(request_id, "wb_copy_path", root=root,
                                  relative_path=f"{source} -> {destination}",
                                  risk_level="medium", file_hash=new_hash)
+        self.audit.log_file_change(
+            request_id, root, destination, "copy", new_hash=new_hash,
+        )
         return {"source": source, "destination": destination, "copied": True}
 
     def move_path(self, request_id: str, root: str, source: str,
@@ -478,14 +481,19 @@ class FileTools:
         if os.path.exists(real_dst):
             raise ValueError(f"Destination already exists: {destination}")
 
+        source_hash = sha256_file(real_src) if os.path.isfile(real_src) else None
         os.makedirs(os.path.dirname(real_dst), exist_ok=True)
         shutil.move(real_src, real_dst)
 
         self.audit.log_tool_call(request_id, "wb_move_path", root=root,
                                  relative_path=f"{source} -> {destination}",
                                  risk_level="medium")
-        self.audit.log_file_change(request_id, root, source, "move_to",
-                                   new_hash=None)
+        self.audit.log_file_change(
+            request_id, root, source, "move_from", old_hash=source_hash,
+        )
+        self.audit.log_file_change(
+            request_id, root, destination, "move_to", new_hash=source_hash,
+        )
         return {"source": source, "destination": destination, "moved": True}
 
     def delete_path(self, request_id: str, root: str, path: str) -> dict:
@@ -493,6 +501,7 @@ class FileTools:
         if not os.path.exists(real):
             raise ValueError(f"Path not found: {path}")
 
+        old_hash = sha256_file(real) if os.path.isfile(real) else None
         if self.config.policy.trash_instead_of_delete:
             trash_dir = self.config.state.trash_dir
             os.makedirs(trash_dir, exist_ok=True)
@@ -500,6 +509,9 @@ class FileTools:
             trash_path = os.path.join(trash_dir, trash_name)
             shutil.move(real, trash_path)
             self.audit.log_deleted_item(request_id, real, trash_path, root, path)
+            self.audit.log_file_change(
+                request_id, root, path, "delete", old_hash=old_hash,
+            )
             self.audit.log_tool_call(request_id, "wb_delete_path", root=root,
                                      relative_path=path, risk_level="high")
             return {"path": path, "deleted": True, "trash_path": trash_path, "recoverable": True}
@@ -508,6 +520,9 @@ class FileTools:
                 shutil.rmtree(real)
             else:
                 os.unlink(real)
+            self.audit.log_file_change(
+                request_id, root, path, "delete", old_hash=old_hash,
+            )
             self.audit.log_tool_call(request_id, "wb_delete_path", root=root,
                                      relative_path=path, risk_level="high")
             return {"path": path, "deleted": True, "recoverable": False}
@@ -532,6 +547,10 @@ class FileTools:
             raise ValueError(f"Destination already exists: {original_path}")
 
         shutil.move(trash_path, real_original)
+        new_hash = sha256_file(real_original) if os.path.isfile(real_original) else None
+        self.audit.log_file_change(
+            request_id, root, relative_path, "restore", new_hash=new_hash,
+        )
         self.audit.log_tool_call(request_id, "wb_restore_deleted", root=root,
                                  relative_path=relative_path, risk_level="medium")
         return {"restored": True, "path": original_path}

@@ -21,6 +21,12 @@ from mcp.types import TextContent, Tool
 
 from .approvals import audit_command
 from .audit import AuditLogger
+from .audit_history import (
+    EVENT_TYPES,
+    RISK_LEVELS,
+    AuditEventNotFound,
+    AuditHistoryTools,
+)
 from .batch import BatchExecutor
 from .config import Config, load_config
 from .configured_workflows import ConfiguredWorkflowManager
@@ -47,6 +53,10 @@ logger = logging.getLogger(__name__)
 TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_tool_help", "description": "List public tools or return detailed usage, parameters, call templates, and JSON Schema for one tool.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "description": "Exact public wb_* tool name for detailed help."}, "query": {"type": "string", "maxLength": 200, "description": "Case-insensitive catalog search across tool name, category, and description."}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}}},
+    {"name": "wb_list_audit_events", "description": "List bounded sanitized audit events across requests, tool calls, file changes, deletions, and artifacts.", "inputSchema": {"type": "object", "properties": {"event_types": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(EVENT_TYPES)}}, "tools": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string"}}, "task_id": {"type": "string"}, "request_id": {"type": "string"}, "root": {"type": "string"}, "path_prefix": {"type": "string"}, "risk_levels": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(RISK_LEVELS)}}, "errors_only": {"type": "boolean", "default": False}, "since": {"type": "number", "minimum": 0}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}}},
+    {"name": "wb_get_audit_event", "description": "Get one sanitized audit event by stable event_type:numeric_id identifier.", "inputSchema": {"type": "object", "properties": {"event_id": {"type": "string", "pattern": "^(request|tool_call|file_change|deleted_item|artifact):[0-9]+$"}}, "required": ["event_id"]}},
+    {"name": "wb_list_file_changes", "description": "List bounded file-change history by root, path, operation, task, request, or time range.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string"}, "path": {"type": "string"}, "path_prefix": {"type": "string"}, "operations": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string"}}, "task_id": {"type": "string"}, "request_id": {"type": "string"}, "since": {"type": "number", "minimum": 0}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}}},
+    {"name": "wb_get_task_history", "description": "Get one unified task plus its bounded top-level and child audit timeline and file-change summary.", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "event_types": {"type": "array", "maxItems": 50, "uniqueItems": True, "items": {"type": "string", "enum": list(EVENT_TYPES)}}, "until": {"type": "number", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}, "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}, "required": ["task_id"]}},
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_storage_status", "description": "Inspect service-owned state storage and retention candidates without deleting anything.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "tasks", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
@@ -137,6 +147,7 @@ class WorkspaceBridgeServer:
         self.storage_manager = StorageManager(
             config, self.audit, self.job_manager, self.task_manager
         )
+        self.audit_history = AuditHistoryTools(self.audit, self.task_manager)
         batch_allowed_tools = set(TOOL_NAMES) - {
             "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
             "wb_cleanup_storage", "wb_wait_task", "wb_cancel_task",
@@ -220,6 +231,49 @@ class WorkspaceBridgeServer:
                     params.get("tool"),
                     params.get("query"),
                     params.get("limit", 50),
+                )
+            elif tool_name == "wb_list_audit_events":
+                result = self.audit_history.list_audit_events(
+                    request_id,
+                    event_types=params.get("event_types"),
+                    tools=params.get("tools"),
+                    task_id=params.get("task_id"),
+                    request_id=params.get("request_id"),
+                    root=params.get("root"),
+                    path_prefix=params.get("path_prefix"),
+                    risk_levels=params.get("risk_levels"),
+                    errors_only=params.get("errors_only", False),
+                    since=params.get("since"),
+                    until=params.get("until"),
+                    limit=params.get("limit", 50),
+                    offset=params.get("offset", 0),
+                )
+            elif tool_name == "wb_get_audit_event":
+                result = self.audit_history.get_audit_event(
+                    request_id, params["event_id"]
+                )
+            elif tool_name == "wb_list_file_changes":
+                result = self.audit_history.list_file_changes(
+                    request_id,
+                    root=params.get("root"),
+                    path=params.get("path"),
+                    path_prefix=params.get("path_prefix"),
+                    operations=params.get("operations"),
+                    task_id=params.get("task_id"),
+                    request_id=params.get("request_id"),
+                    since=params.get("since"),
+                    until=params.get("until"),
+                    limit=params.get("limit", 50),
+                    offset=params.get("offset", 0),
+                )
+            elif tool_name == "wb_get_task_history":
+                result = self.audit_history.get_task_history(
+                    request_id,
+                    params["task_id"],
+                    event_types=params.get("event_types"),
+                    until=params.get("until"),
+                    limit=params.get("limit", 100),
+                    offset=params.get("offset", 0),
                 )
             elif tool_name == "wb_get_system_info":
                 result = self._system_info()
@@ -384,9 +438,22 @@ class WorkspaceBridgeServer:
             )
         except FileTransactionError as exc:
             self.task_manager.fail(task_id, str(exc))
+            duration_ms = int((time.time() - started) * 1000)
+            self._audit_failed_call(
+                request_id, tool_name, params, ErrorCode.TRANSACTION_FAILED, duration_ms
+            )
             return self._error(
                 tool_name, ErrorCode.TRANSACTION_FAILED, str(exc), request_id,
-                int((time.time() - started) * 1000), task_id,
+                duration_ms, task_id,
+            )
+        except AuditEventNotFound as exc:
+            duration_ms = int((time.time() - started) * 1000)
+            self._audit_failed_call(
+                request_id, tool_name, params, ErrorCode.AUDIT_EVENT_NOT_FOUND, duration_ms
+            )
+            return self._error(
+                tool_name, ErrorCode.AUDIT_EVENT_NOT_FOUND, str(exc), request_id,
+                duration_ms, task_id,
             )
         except ValueError as exc:
             message = str(exc)
@@ -414,16 +481,72 @@ class WorkspaceBridgeServer:
                 code = ErrorCode.GIT_DISABLED
             else:
                 code = ErrorCode.INVALID_PARAMS
+            duration_ms = int((time.time() - started) * 1000)
+            self._audit_failed_call(request_id, tool_name, params, code, duration_ms)
             return self._error(
-                tool_name, code, message, request_id, int((time.time() - started) * 1000), task_id
+                tool_name, code, message, request_id, duration_ms, task_id
             )
         except Exception as exc:
             logger.exception("Tool failed: %s", tool_name)
             self.task_manager.fail(task_id, str(exc))
+            duration_ms = int((time.time() - started) * 1000)
+            self._audit_failed_call(
+                request_id, tool_name, params, ErrorCode.INTERNAL_ERROR, duration_ms
+            )
             return self._error(
                 tool_name, ErrorCode.INTERNAL_ERROR, str(exc), request_id,
-                int((time.time() - started) * 1000), task_id,
+                duration_ms, task_id,
             )
+
+    def _audit_failed_call(
+        self,
+        request_id: str,
+        tool_name: str,
+        params: dict,
+        error_code: ErrorCode,
+        duration_ms: int,
+    ) -> None:
+        root = params.get("root") if isinstance(params.get("root"), str) else None
+        relative_path = None
+        for key in ("path", "cwd", "destination", "source"):
+            if isinstance(params.get(key), str):
+                relative_path = params[key]
+                break
+        try:
+            self.audit.log_tool_failure_if_absent(
+                request_id,
+                tool_name,
+                root=root,
+                relative_path=relative_path,
+                risk_level=self._tool_risk_level(tool_name),
+                error_code=error_code.value,
+                duration_ms=duration_ms,
+            )
+        except Exception:
+            logger.exception("Failed to record audit failure for %s", tool_name)
+
+    @staticmethod
+    def _tool_risk_level(tool_name: str) -> str:
+        if tool_name in {
+            "wb_delete_path",
+            "wb_restore_deleted",
+            "wb_stop_job",
+            "wb_run_shell",
+            "wb_apply_changes",
+            "wb_cleanup_storage",
+        }:
+            return "high"
+        if tool_name in {
+            "wb_write_file",
+            "wb_apply_patch",
+            "wb_copy_path",
+            "wb_move_path",
+            "wb_extract_archive",
+            "wb_run_process",
+            "wb_start_job",
+        }:
+            return "medium"
+        return "low"
 
     def _capabilities(self) -> dict:
         return {
@@ -467,6 +590,14 @@ class WorkspaceBridgeServer:
                 "mcp_discovery_method": "tools/list",
                 "catalog_search": True,
                 "exact_tool_details": True,
+            },
+            "audit_history": {
+                "event_types": list(EVENT_TYPES),
+                "risk_levels": list(RISK_LEVELS),
+                "max_limit": AuditHistoryTools.MAX_LIMIT,
+                "max_offset": AuditHistoryTools.MAX_OFFSET,
+                "request_values_redacted": True,
+                "internal_storage_paths_hidden": True,
             },
             "storage_retention": {
                 "enabled": self.config.retention.enabled,

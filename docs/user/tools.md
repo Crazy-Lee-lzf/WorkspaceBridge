@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 45 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 49 个 `wb_*` 工具。
 
 ## 工具帮助与自动发现
 
@@ -193,6 +193,157 @@ MCP 客户端连接 WorkspaceBridge 时，会通过协议方法 `tools/list` 自
 当前只有后台 Job 支持统一取消。`wb_cancel_task` 会调用原有进程树终止逻辑；对已经结束的任务调用时是幂等的，返回 `already_terminal=true`。工作流、Batch、事务和同步进程首版不支持中途取消，`cancel_supported=false`。`wb_wait_task` 和 `wb_cancel_task` 不允许嵌入 `wb_batch`。
 
 任务记录保存在服务自有 `task_dir`，不暴露本地路径。服务重启后已完成任务仍可查询；重启时仍处于运行状态的非 Job 任务会标记为 `interrupted`，后台 Job 则根据持久化 Job 状态重新同步。已有旧 Job 在首次加载新版本时会自动补建统一任务记录。
+
+## 审计查询、任务历史与文件变更历史
+
+- `wb_list_audit_events`
+- `wb_get_audit_event`
+- `wb_list_file_changes`
+- `wb_get_task_history`
+
+WorkspaceBridge 的 SQLite 审计库原本已经记录请求、工具调用、文件变更、可恢复删除和归档产物。以上四个只读工具提供有界查询层，不会直接暴露数据库路径，也不会绕过 Root、文件或进程权限。
+
+### 审计事件
+
+`wb_list_audit_events` 可跨以下事件类型查询：
+
+```text
+request
+tool_call
+file_change
+deleted_item
+artifact
+```
+
+常用筛选包括：
+
+```json
+{
+  "event_types": ["tool_call", "file_change"],
+  "tools": ["wb_write_file", "wb_apply_patch"],
+  "root": "workspace",
+  "path_prefix": "src/",
+  "risk_levels": ["medium", "high"],
+  "errors_only": false,
+  "since": 1784300000,
+  "until": 1784400000,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+也可以按顶层 `request_id` 或统一 `task_id` 查询。二者互斥；按任务查询时，服务端同时匹配任务根请求和以 `根请求ID:` 开头的工作流、Batch 子调用。
+
+列表返回紧凑事件，单条事件使用稳定标识：
+
+```text
+request:123
+tool_call:456
+file_change:78
+deleted_item:12
+artifact:9
+```
+
+再通过以下调用获取详情：
+
+```json
+{
+  "event_id": "tool_call:456"
+}
+```
+
+不存在的事件返回 `AUDIT_EVENT_NOT_FOUND`。
+
+请求事件详情只返回参数名称和受限摘要。以下内容不会作为原值返回：
+
+- 文件正文和补丁正文；
+- 环境变量；
+- Shell/后台命令请求参数；
+- 配置工作流输入值；
+- 搜索 `query` 原值；
+- 密码、Token、Authorization、私钥等敏感键。
+
+工具调用详情中的命令摘要来自既有有界审计摘要，并在查询时再次进行 Bearer、凭据 URL、敏感键值和长 Token 的尽力脱敏。该摘要不应被当作完整命令备份。内部 `snapshot_path`、`trash_path`、完整产物绝对路径不会返回；只提供 `snapshot_available`、`recoverable_recorded` 或产物文件名等安全元数据。
+
+### 分页
+
+单次最多返回 200 条，`offset` 最大为 10,000。首次查询未提供 `until` 时，服务端会固定一个 `as_of` 时间；若还有下一页，会返回：
+
+```json
+{
+  "next_page": {
+    "offset": 50,
+    "limit": 50,
+    "until": 1784397000.123
+  }
+}
+```
+
+后续查询应复用该 `until`，避免新的审计写入让 offset 页面发生漂移。达到最大 `offset=10000` 且仍有更多记录时，返回 `pagination_limit_reached=true`，不再生成不可执行的下一页参数。审计查询自己的请求会在当前查询中排除，但会作为正常审计记录出现在后续查询中。
+
+### 文件变更历史
+
+按路径前缀查询：
+
+```json
+{
+  "root": "workspace",
+  "path_prefix": "src/workspace_bridge/",
+  "operations": ["write", "patch", "transaction_write"],
+  "limit": 100
+}
+```
+
+按精确路径查询：
+
+```json
+{
+  "root": "workspace",
+  "path": "src/workspace_bridge/server.py"
+}
+```
+
+`path` 与 `path_prefix` 互斥。当前新记录覆盖：
+
+```text
+write
+patch
+transaction_write / transaction_patch
+copy
+move_from / move_to
+delete
+restore
+extract_archive
+```
+
+删除操作仍保留独立 `deleted_item` 审计事件，供后续精确回收站管理使用；`wb_list_file_changes` 会把同一次新版本删除的双记录折叠为一条文件变更。旧版本可能没有记录复制、移动目标、恢复、删除或解压变更，结果中的 `coverage.historical_note` 会明确提示。
+
+### 任务历史
+
+```json
+{
+  "task_id": "task_0123456789ab",
+  "limit": 100,
+  "offset": 0
+}
+```
+
+返回：
+
+- 当前统一任务记录；
+- 根请求 ID 和子请求数量；
+- 按类型统计的审计事件数；
+- 文件操作计数；
+- 最多 100 个变更路径；
+- 分页时间线。
+
+任务历史分页同样返回 `as_of` 和可直接复用的 `next_page.until`；后续调用应同时传回 `offset`、`limit` 和 `until`。
+
+任务关联依赖仍存在的统一任务记录。任务记录被保留策略清理后，SQLite 中的原始审计事件仍可按请求、工具、Root、路径和时间查询，但不会再自动标注已经删除的 `task_id`，`wb_get_task_history` 也无法查询已清理任务。
+
+服务器现在会在异常返回时补记尚未由工具层记录的失败 `tool_call`，因此参数错误、路径错误等可以通过 `errors_only=true` 查询；工具层已经记录过失败时不会重复写入。
+
+这四个工具都是只读工具，可用于顺序或并行 `wb_batch`，也可被安全配置工作流显式加入 `allowed_tools`。
 
 ## 状态存储与保留策略
 

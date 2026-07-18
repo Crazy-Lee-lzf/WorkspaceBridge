@@ -95,6 +95,46 @@ class AuditLogger:
             )
             return int(cursor.lastrowid or 0)
 
+    def log_tool_failure_if_absent(
+        self,
+        request_id: str,
+        tool_name: str,
+        *,
+        root: str | None = None,
+        relative_path: str | None = None,
+        risk_level: str = "low",
+        error_code: str,
+        duration_ms: int = 0,
+    ) -> int:
+        """Record one failed tool call only when the tool layer did not already do so."""
+        with self._lock, self._connect() as connection:
+            existing = connection.execute(
+                "SELECT id FROM tool_calls WHERE request_id = ? AND tool_name = ? LIMIT 1",
+                (request_id, tool_name),
+            ).fetchone()
+            if existing is not None:
+                return int(existing[0])
+            cursor = connection.execute(
+                """
+                INSERT INTO tool_calls
+                    (request_id, tool_name, root, relative_path, command_summary,
+                     risk_level, exit_code, duration_ms, file_hash, error_code,
+                     file_size, timestamp)
+                VALUES (?, ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, NULL, ?)
+                """,
+                (
+                    request_id,
+                    tool_name,
+                    root,
+                    relative_path,
+                    risk_level,
+                    duration_ms,
+                    error_code,
+                    time.time(),
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
     def log_file_change(
         self,
         request_id: str,
@@ -286,9 +326,17 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_requests_request_id ON requests(request_id);
+CREATE INDEX IF NOT EXISTS idx_requests_timestamp ON requests(timestamp);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_request_id ON tool_calls(request_id);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_name ON tool_calls(tool_name);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_timestamp ON tool_calls(timestamp);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_root_path ON tool_calls(root, relative_path);
 CREATE INDEX IF NOT EXISTS idx_file_changes_request_id ON file_changes(request_id);
+CREATE INDEX IF NOT EXISTS idx_file_changes_timestamp ON file_changes(timestamp);
+CREATE INDEX IF NOT EXISTS idx_file_changes_root_path ON file_changes(root, relative_path);
 CREATE INDEX IF NOT EXISTS idx_deleted_items_original_path ON deleted_items(original_path);
+CREATE INDEX IF NOT EXISTS idx_deleted_items_timestamp ON deleted_items(timestamp);
+CREATE INDEX IF NOT EXISTS idx_deleted_items_root_path ON deleted_items(root, relative_path);
 CREATE INDEX IF NOT EXISTS idx_artifacts_request_id ON artifacts(request_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_timestamp ON artifacts(timestamp);
 """

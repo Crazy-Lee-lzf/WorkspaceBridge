@@ -30,7 +30,7 @@ The Chinese README is the default project overview. This English version is prov
 - Persistent `result_ref` values for omitted process output, background-job logs, text-search matches, and Git diffs, readable by character or line range
 - Optional read-only Git status, diff, and history tools
 - ZIP, TAR, and TAR.GZ creation and safe extraction
-- Local SQLite audit records
+- Local SQLite audit records with bounded audit-event, task-timeline, and file-change-history queries that hide file bodies, environments, and internal storage paths
 - Streamable HTTP MCP endpoint with health checks
 - `.cmd` management scripts with optional PowerShell fallback wrappers
 

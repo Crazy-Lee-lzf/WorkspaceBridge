@@ -83,9 +83,9 @@ def test_tool_help_catalog_is_bounded_and_validates_filters(config) -> None:
     )
 
     assert catalog["ok"] is True
-    assert catalog["result"]["tool_count"] == 45
-    assert catalog["result"]["matched"] == 45
-    assert catalog["result"]["returned"] == 45
+    assert catalog["result"]["tool_count"] == 49
+    assert catalog["result"]["matched"] == 49
+    assert catalog["result"]["returned"] == 49
     assert catalog["result"]["truncated"] is False
     assert invalid_limit["errors"][0]["code"] == "INVALID_PARAMS"
     assert invalid_query["errors"][0]["code"] == "INVALID_PARAMS"
