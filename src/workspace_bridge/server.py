@@ -26,6 +26,7 @@ from .config import Config, load_config
 from .jobs import JobManager
 from .output import RETURN_MODES
 from .project_context import ProjectContextTools
+from .results import ResultStore
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
 from .tools.archive import ArchiveTools
@@ -42,6 +43,8 @@ logger = logging.getLogger(__name__)
 TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_read_result", "description": "Read a result manifest or a bounded character slice from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "offset_chars": {"type": "integer", "minimum": 0, "default": 0}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref"]}},
+    {"name": "wb_read_result_range", "description": "Read a 1-based inclusive line range from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1, "default": 1}, "end_line": {"type": "integer", "minimum": 1}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref", "entry"]}},
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
     {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
     {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
@@ -90,10 +93,11 @@ class WorkspaceBridgeServer:
         self.config = config
         self.audit = AuditLogger(config.state.database)
         self.guard = PathGuard(config)
+        self.result_store = ResultStore(config, self.audit)
         self.file_tools = FileTools(config, self.audit)
-        self.search_tools = SearchTools(config, self.audit)
-        self.process_tools = ProcessTools(config, self.audit)
-        self.git_tools = GitTools(config, self.audit)
+        self.search_tools = SearchTools(config, self.audit, self.result_store)
+        self.process_tools = ProcessTools(config, self.audit, self.result_store)
+        self.git_tools = GitTools(config, self.audit, self.result_store)
         self.archive_tools = ArchiveTools(config, self.audit)
         self.project_context_tools = ProjectContextTools(config, self.audit)
         self.transaction_tools = FileTransactionTools(config, self.audit)
@@ -150,6 +154,17 @@ class WorkspaceBridgeServer:
                 result = self._capabilities()
             elif tool_name == "wb_get_system_info":
                 result = self._system_info()
+            elif tool_name == "wb_read_result":
+                result = self.result_store.read_result(
+                    request_id, params["result_ref"], params.get("entry"),
+                    params.get("offset_chars", 0), params.get("max_chars", 10000),
+                )
+            elif tool_name == "wb_read_result_range":
+                result = self.result_store.read_result_range(
+                    request_id, params["result_ref"], params["entry"],
+                    params.get("start_line", 1), params.get("end_line"),
+                    params.get("max_chars", 10000),
+                )
             elif tool_name == "wb_get_disk_usage":
                 result = self._disk_usage(root, params.get("path", "."))
             elif tool_name == "wb_list_processes":
@@ -218,10 +233,14 @@ class WorkspaceBridgeServer:
                 )
                 if result is None:
                     raise ValueError(f"Job not found: {params['job_id']}")
+                self._attach_job_result_reference(
+                    request_id, params["job_id"], result, logs_omitted=True
+                )
             elif tool_name == "wb_read_job_log":
                 result = self.job_manager.read_log(params["job_id"])
                 if result is None:
                     raise ValueError(f"Job not found: {params['job_id']}")
+                self._attach_job_result_reference(request_id, params["job_id"], result)
             elif tool_name == "wb_stop_job":
                 if not self.job_manager.stop_job(params["job_id"]):
                     raise ValueError(f"Cannot stop job: {params['job_id']}")
@@ -306,6 +325,7 @@ class WorkspaceBridgeServer:
                 "max_write_file_mb": self.config.limits.max_write_file_mb,
                 "max_archive_mb": self.config.limits.max_archive_mb,
                 "max_directory_entries": self.config.limits.max_directory_entries,
+                "max_result_mb": self.config.limits.max_result_mb,
                 "max_timeout_sec": self.config.execution.max_timeout_sec,
                 "max_stdout_chars": self.config.execution.max_stdout_chars,
                 "max_parallel_jobs": self.config.execution.max_parallel_jobs,
@@ -388,6 +408,57 @@ class WorkspaceBridgeServer:
         rows.sort(key=lambda row: (row["port"], row["protocol"], row["host"]))
         return {"ports": rows, "count": len(rows)}
 
+    def _attach_job_result_reference(
+        self,
+        request_id: str,
+        job_id: str,
+        result: dict,
+        logs_omitted: bool = False,
+    ) -> None:
+        source = self.job_manager.read_log_source(job_id)
+        if source is None:
+            return
+        existing_ref = source.get("result_ref")
+        if existing_ref:
+            try:
+                existing = self.result_store.reference_info(existing_ref)
+            except ValueError:
+                existing = None
+            if existing:
+                result["result_ref"] = existing["result_ref"]
+                result["result_entries"] = [
+                    item["name"] for item in existing["entries"]
+                ]
+                result["result_storage_truncated"] = existing["storage_truncated"]
+                return
+        stdout = source.get("stdout", "")
+        stderr = source.get("stderr", "")
+        if len(stdout) + len(stderr) < 1000:
+            return
+        logs = result.get("logs") if isinstance(result.get("logs"), dict) else result
+        incomplete = (
+            logs_omitted
+            or bool(logs.get("stdout_truncated"))
+            or bool(logs.get("stderr_truncated"))
+            or result.get("return_mode") in {"summary", "errors", "tail"}
+        )
+        if not incomplete:
+            return
+        created = self.result_store.create(
+            request_id,
+            "wb_job_log",
+            {"stdout": stdout, "stderr": stderr},
+            metadata={
+                "job_id": job_id,
+                "status": str(source.get("status", "")),
+            },
+        )
+        if created:
+            result["result_ref"] = created["result_ref"]
+            result["result_entries"] = [item["name"] for item in created["entries"]]
+            result["result_storage_truncated"] = created["storage_truncated"]
+            self.job_manager.set_result_ref(job_id, created["result_ref"])
+
     def _start_job(self, params: dict) -> dict:
         root = params.get("root", "workspace")
         work_dir = self.guard.resolve(root, params.get("cwd", "") or ".")
@@ -432,7 +503,8 @@ def create_server(config: Config) -> Server:
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         if name in {
-            "wb_wait_job", "wb_run_workflow", "wb_project_context", "wb_apply_changes"
+            "wb_wait_job", "wb_run_workflow", "wb_project_context", "wb_apply_changes",
+            "wb_read_result", "wb_read_result_range"
         }:
             result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
         else:
@@ -453,6 +525,7 @@ def readiness_checks(config: Config) -> dict[str, bool]:
         Path(config.state.artifact_dir),
         Path(config.state.trash_dir),
         Path(config.state.job_dir),
+        Path(config.state.result_dir),
         Path(config.state.log_dir),
     )
     roots_ready = all(Path(root.path).is_dir() for root in config.roots)

@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from workspace_bridge.audit import AuditLogger
+from workspace_bridge.results import ResultStore
 from workspace_bridge.tools.git_tools import GitTools
 
 
@@ -40,3 +41,21 @@ def test_git_diff_compact_modes(config, workspace_dir: Path) -> None:
     assert "+two" in tail["diff"]
     assert "diff --git" in full["diff"]
     assert errors["diff"] == ""
+
+
+
+def test_git_diff_summary_creates_result_reference(config, workspace_dir: Path) -> None:
+    _prepare_diff_repo(workspace_dir)
+    target = workspace_dir / "demo.txt"
+    target.write_text("one\n" + "changed-value\n" * 300, encoding="utf-8")
+    audit = AuditLogger(config.state.database)
+    store = ResultStore(config, audit)
+    tools = GitTools(config, audit, store)
+
+    result = tools.git_diff("req_git_ref", "workspace", return_mode="summary")
+
+    assert result["result_ref"].startswith("res_")
+    content = store.read_result(
+        "req_read_git_ref", result["result_ref"], "diff", max_chars=200
+    )
+    assert "diff --git" in content["content"]

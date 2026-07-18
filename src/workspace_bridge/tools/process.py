@@ -21,6 +21,7 @@ from ..output import (
     validate_positive_limit,
     validate_return_mode,
 )
+from ..results import ResultStore
 from ..schemas import ErrorCode
 from ..security.guards import PathGuard
 
@@ -68,10 +69,15 @@ def _terminate_process_tree(pid: int) -> None:
 class ProcessTools:
     """Secure process execution within configured roots."""
 
-    def __init__(self, config: Config, audit: AuditLogger):
+    RESULT_REF_THRESHOLD_CHARS = 1000
+
+    def __init__(
+        self, config: Config, audit: AuditLogger, result_store: ResultStore | None = None
+    ):
         self.config = config
         self.audit = audit
         self.guard = PathGuard(config)
+        self.result_store = result_store
 
     def _environment(self, work_dir: str, overrides: Optional[dict] = None) -> dict[str, str]:
         keys = _WINDOWS_ENV_KEYS if os.name == "nt" else _POSIX_ENV_KEYS
@@ -168,7 +174,7 @@ class ProcessTools:
             duration_ms=duration_ms,
             error_code=ErrorCode.TIMEOUT.value if timed_out else None,
         )
-        return format_process_output(
+        result = format_process_output(
             exit_code=exit_code,
             stdout=stdout_text,
             stderr=stderr_text,
@@ -179,6 +185,45 @@ class ProcessTools:
             max_stdout_chars=self.config.execution.max_stdout_chars,
             max_stderr_chars=self.config.execution.max_stderr_chars,
         )
+        self._attach_result_reference(
+            request_id,
+            tool_name,
+            result,
+            stdout_text,
+            stderr_text,
+            command_summary,
+        )
+        return result
+
+    def _attach_result_reference(
+        self,
+        request_id: str,
+        tool_name: str,
+        result: dict,
+        stdout: str,
+        stderr: str,
+        command_summary: str,
+    ) -> None:
+        if self.result_store is None:
+            return
+        incomplete = result["stdout_truncated"] or result["stderr_truncated"]
+        if not incomplete or len(stdout) + len(stderr) < self.RESULT_REF_THRESHOLD_CHARS:
+            return
+        created = self.result_store.create(
+            request_id,
+            tool_name,
+            {"stdout": stdout, "stderr": stderr},
+            metadata={
+                "exit_code": result["exit_code"],
+                "duration_ms": result["duration_ms"],
+                "timed_out": result["timed_out"],
+                "command_summary": command_summary,
+            },
+        )
+        if created:
+            result["result_ref"] = created["result_ref"]
+            result["result_entries"] = [item["name"] for item in created["entries"]]
+            result["result_storage_truncated"] = created["storage_truncated"]
 
     def run_process(self, request_id: str, executable: str, args: list[str],
                     root: str = "workspace", cwd: str = "", timeout_sec: int = 120,

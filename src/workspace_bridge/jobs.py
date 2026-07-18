@@ -268,7 +268,11 @@ class JobManager:
             if not job:
                 return None
             job = dict(job)
-        result: dict = {"job_id": job_id, "status": job["status"]}
+        result: dict = {
+            "job_id": job_id,
+            "status": job["status"],
+            "result_ref": job.get("result_ref"),
+        }
         for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
             path = Path(job.get(stream, ""))
             if not path.is_file():
@@ -284,6 +288,25 @@ class JobManager:
             else:
                 result[key] = content
                 result[f"{key}_truncated"] = False
+        return result
+
+    def read_log_source(self, job_id: str) -> Optional[dict]:
+        """Read complete captured job streams for service-owned result storage."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            job = dict(job)
+        result: dict = {
+            "job_id": job_id,
+            "status": job["status"],
+            "result_ref": job.get("result_ref"),
+        }
+        for stream, key in (("stdout_path", "stdout"), ("stderr_path", "stderr")):
+            path = Path(job.get(stream, ""))
+            result[key] = (
+                path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            )
         return result
 
     def read_log_tail(self, job_id: str, tail_chars: int = DEFAULT_TAIL_CHARS) -> Optional[dict]:
@@ -312,6 +335,15 @@ class JobManager:
             result[f"{key}_returned_chars"] = len(returned)
             result[f"{key}_truncated"] = len(returned) < len(content)
         return result
+
+    def set_result_ref(self, job_id: str, result_ref: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return False
+            job["result_ref"] = result_ref
+            self._save_job(job)
+            return True
 
     def stop_job(self, job_id: str) -> bool:
         with self._lock:

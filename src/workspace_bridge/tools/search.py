@@ -18,6 +18,7 @@ from ..output import (
     validate_positive_limit,
     validate_return_mode,
 )
+from ..results import ResultStore
 from ..security.guards import PathGuard
 
 _SKIP_DIRECTORIES = {
@@ -45,10 +46,15 @@ _TEXT_EXTENSIONS = {
 class SearchTools:
     """File search and project inspection within allowed roots."""
 
-    def __init__(self, config: Config, audit: AuditLogger):
+    RESULT_REF_THRESHOLD_CHARS = 1000
+
+    def __init__(
+        self, config: Config, audit: AuditLogger, result_store: ResultStore | None = None
+    ):
         self.config = config
         self.audit = audit
         self.guard = PathGuard(config)
+        self.result_store = result_store
 
     def find_files(
         self,
@@ -153,6 +159,7 @@ class SearchTools:
             risk_level="low",
         )
         return self._format_search_result(
+            request_id,
             {
                 "root": root,
                 "path": path,
@@ -166,8 +173,9 @@ class SearchTools:
             tail_results,
         )
 
-    @staticmethod
-    def _format_search_result(result: dict, return_mode: str, tail_results: int) -> dict:
+    def _format_search_result(
+        self, request_id: str, result: dict, return_mode: str, tail_results: int
+    ) -> dict:
         mode = validate_return_mode(return_mode)
         limit = validate_positive_limit(tail_results, "tail_results", 5000)
         matches = result.pop("results")
@@ -193,6 +201,34 @@ class SearchTools:
         result["results"] = returned
         result["returned_count"] = len(returned)
         result["omitted_count"] = len(matches) - len(returned)
+        result["source_truncated"] = result["truncated"]
+        serialized = "".join(
+            json.dumps(match, ensure_ascii=False, separators=(",", ":")) + "\n"
+            for match in matches
+        )
+        incomplete = result["omitted_count"] > 0 or result["source_truncated"]
+        if (
+            self.result_store is not None
+            and incomplete
+            and len(serialized) >= self.RESULT_REF_THRESHOLD_CHARS
+        ):
+            created = self.result_store.create(
+                request_id,
+                "wb_search_text",
+                {"matches": serialized},
+                metadata={
+                    "root": result["root"],
+                    "path": result["path"],
+                    "query": result["query"],
+                    "count": result["count"],
+                },
+                source_truncated=result["source_truncated"],
+            )
+            if created:
+                result["result_ref"] = created["result_ref"]
+                result["result_entries"] = ["matches"]
+                result["result_format"] = "jsonl"
+                result["result_storage_truncated"] = created["storage_truncated"]
         return result
 
     @staticmethod

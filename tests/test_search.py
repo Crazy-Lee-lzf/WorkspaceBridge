@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from workspace_bridge.audit import AuditLogger
+from workspace_bridge.results import ResultStore
 from workspace_bridge.tools.search import SearchTools
 
 
@@ -75,3 +76,29 @@ def test_inspect_project_summary_and_tail_previews(config, workspace_dir: Path) 
     assert summary["documents"]["readme"] == {"present": True, "chars": len(readme)}
     assert tail["readme"].endswith("END")
     assert len(tail["readme"]) <= 20
+
+
+
+def test_search_summary_creates_jsonl_result_reference(
+    config, workspace_dir: Path, monkeypatch
+) -> None:
+    (workspace_dir / "large.txt").write_text(
+        "".join(f"needle value {index:04d} {'x' * 40}\n" for index in range(100)),
+        encoding="utf-8",
+    )
+    audit = AuditLogger(config.state.database)
+    store = ResultStore(config, audit)
+    tools = SearchTools(config, audit, store)
+    monkeypatch.setattr("workspace_bridge.tools.search.shutil.which", lambda _name: None)
+
+    result = tools.search_text(
+        "req_search_ref", "workspace", "needle", max_results=100, return_mode="summary"
+    )
+
+    assert result["result_ref"].startswith("res_")
+    assert result["result_format"] == "jsonl"
+    ranged = store.read_result_range(
+        "req_read_search_ref", result["result_ref"], "matches", start_line=1, end_line=2
+    )
+    assert ranged["returned_lines"] == 2
+    assert '"file":"large.txt"' in ranged["content"]

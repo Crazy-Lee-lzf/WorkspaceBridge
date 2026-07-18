@@ -285,3 +285,108 @@ def test_apply_changes_transaction_failure_maps_stable_error(config, monkeypatch
 
     assert response["ok"] is False
     assert response["errors"][0]["code"] == "TRANSACTION_FAILED"
+
+
+
+def test_result_readers_are_exposed_dispatched_and_batch_safe(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    created = server.result_store.create(
+        "req_result_create", "test", {"value": "one\ntwo\nthree\n"}
+    )
+    assert created is not None
+    result_ref = created["result_ref"]
+
+    manifest = server.dispatch(
+        "req_result_manifest", "wb_read_result", {"result_ref": result_ref}
+    )
+    ranged = server.dispatch(
+        "req_result_range",
+        "wb_read_result_range",
+        {"result_ref": result_ref, "entry": "value", "start_line": 2, "end_line": 3},
+    )
+    batched = server.dispatch(
+        "req_result_batch",
+        "wb_batch",
+        {
+            "mode": "parallel",
+            "stop_on_error": False,
+            "return_mode": "full",
+            "operations": [
+                {
+                    "id": "manifest",
+                    "tool": "wb_read_result",
+                    "arguments": {"result_ref": result_ref},
+                },
+                {
+                    "id": "range",
+                    "tool": "wb_read_result_range",
+                    "arguments": {
+                        "result_ref": result_ref,
+                        "entry": "value",
+                        "start_line": 1,
+                        "end_line": 1,
+                    },
+                },
+            ],
+        },
+    )
+
+    assert "wb_read_result" in TOOL_NAMES
+    assert "wb_read_result_range" in TOOL_NAMES
+    assert manifest["ok"] is True
+    assert ranged["result"]["content"] == "two\nthree\n"
+    assert batched["ok"] is True
+    assert batched["result"]["counts"]["succeeded"] == 2
+    assert server._capabilities()["limits"]["max_result_mb"] == 100
+
+
+
+def test_job_log_and_wait_summary_create_result_references(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    started = server.dispatch(
+        "req_job_ref_start",
+        "wb_start_job",
+        {
+            "root": "workspace",
+            "command": {
+                "executable": sys.executable,
+                "args": ["-c", "print('job-result-' * 400)"],
+            },
+            "timeout_sec": 10,
+        },
+    )
+    job_id = started["result"]["job_id"]
+
+    waited = server.dispatch(
+        "req_job_ref_wait",
+        "wb_wait_job",
+        {"job_id": job_id, "timeout_sec": 10, "return_mode": "summary"},
+    )
+    waited_again = server.dispatch(
+        "req_job_ref_wait_again",
+        "wb_wait_job",
+        {"job_id": job_id, "timeout_sec": 1, "return_mode": "summary"},
+    )
+    logs = server.dispatch(
+        "req_job_ref_logs",
+        "wb_read_job_log",
+        {"job_id": job_id},
+    )
+
+    assert waited["ok"] is True
+    assert waited_again["result"]["result_ref"] == waited["result"]["result_ref"]
+    assert waited["result"]["result_ref"].startswith("res_")
+    assert logs["ok"] is True
+    assert logs["result"]["stdout_truncated"] is False
+    assert logs["result"]["result_ref"] == waited["result"]["result_ref"]
+    chunk = server.dispatch(
+        "req_job_ref_read",
+        "wb_read_result",
+        {
+            "result_ref": waited["result"]["result_ref"],
+            "entry": "stdout",
+            "max_chars": 50,
+        },
+    )
+    assert chunk["ok"] is True
+    assert chunk["result"]["content"].startswith("job-result-")

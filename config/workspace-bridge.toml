@@ -9,6 +9,7 @@ database = "../data/workspace-bridge.db"
 artifact_dir = "../data/artifacts"
 trash_dir = "../data/trash"
 job_dir = "../data/jobs"
+result_dir = "../data/results"
 log_dir = "../data/logs"
 pid_file = "../data/workspace-bridge.pid"
 
@@ -39,6 +40,7 @@ max_read_file_mb = 10
 max_write_file_mb = 50
 max_archive_mb = 2048
 max_directory_entries = 5000
+max_result_mb = 100
 
 [policy]
 snapshot_before_write = true

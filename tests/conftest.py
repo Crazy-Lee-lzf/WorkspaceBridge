@@ -23,6 +23,7 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             artifact_dir=str(data / "artifacts"),
             trash_dir=str(data / "trash"),
             job_dir=str(data / "jobs"),
+            result_dir=str(data / "results"),
             log_dir=str(data / "logs"),
             pid_file=str(data / "workspace-bridge.pid"),
         ),

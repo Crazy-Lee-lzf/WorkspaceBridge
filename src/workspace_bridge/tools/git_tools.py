@@ -9,16 +9,22 @@ from typing import Optional
 from ..audit import AuditLogger
 from ..config import Config
 from ..output import DEFAULT_TAIL_CHARS, tail_text, validate_positive_limit, validate_return_mode
+from ..results import ResultStore
 from ..security.guards import PathGuard
 
 
 class GitTools:
     """Read-only git operations."""
 
-    def __init__(self, config: Config, audit: AuditLogger):
+    RESULT_REF_THRESHOLD_CHARS = 1000
+
+    def __init__(
+        self, config: Config, audit: AuditLogger, result_store: ResultStore | None = None
+    ):
         self.config = config
         self.audit = audit
         self.guard = PathGuard(config)
+        self.result_store = result_store
 
     def _find_git_root(self, root: str, path: str) -> str:
         """Find the git repository root for a given path."""
@@ -110,7 +116,7 @@ class GitTools:
 
         self.audit.log_tool_call(request_id, "wb_git_diff", root=root,
                                  relative_path=path, risk_level="low")
-        return {
+        result = {
             "repository": repo,
             "staged": staged,
             "return_mode": mode,
@@ -124,6 +130,22 @@ class GitTools:
             "returned_chars": len(returned_diff),
             "truncated": len(returned_diff) < len(diff_text),
         }
+        if (
+            self.result_store is not None
+            and result["truncated"]
+            and len(diff_text) >= self.RESULT_REF_THRESHOLD_CHARS
+        ):
+            created = self.result_store.create(
+                request_id,
+                "wb_git_diff",
+                {"diff": diff_text},
+                metadata={"repository": repo, "staged": staged, "file_path": file_path},
+            )
+            if created:
+                result["result_ref"] = created["result_ref"]
+                result["result_entries"] = ["diff"]
+                result["result_storage_truncated"] = created["storage_truncated"]
+        return result
 
     def git_log(self, request_id: str, root: str, path: str = "",
                 max_count: int = 20) -> dict:

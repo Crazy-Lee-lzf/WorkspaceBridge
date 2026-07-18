@@ -18,6 +18,22 @@ log_level = "info"
 
 除非有明确的局域网部署方案，否则不要将 `host` 改为 `0.0.0.0`。
 
+
+## State directories and result storage
+
+```toml
+[state]
+database = "../data/workspace-bridge.db"
+artifact_dir = "../data/artifacts"
+trash_dir = "../data/trash"
+job_dir = "../data/jobs"
+result_dir = "../data/results"
+log_dir = "../data/logs"
+pid_file = "../data/workspace-bridge.pid"
+```
+
+`result_dir` 由 WorkspaceBridge 自己管理，用于保存进程输出、搜索匹配和 Git Diff 的大型结果引用。该目录不属于任何工作区 Root，客户端只能通过 `wb_read_result` 和 `wb_read_result_range` 读取有界内容，不能传入本地路径直接访问。
+
 ## Workspace roots
 
 可以配置多个根目录，每个工具调用都必须选择其中一个根名称：
@@ -103,6 +119,20 @@ default_shell = "cmd.exe"
 ```
 
 主 Shell 默认使用 CMD。PowerShell 可以作为备用 Shell，但不是项目运行所必需的。
+
+
+## Limits
+
+```toml
+[limits]
+max_read_file_mb = 10
+max_write_file_mb = 50
+max_archive_mb = 2048
+max_directory_entries = 5000
+max_result_mb = 100
+```
+
+`max_result_mb` 是每个命名结果条目的最大存储大小。进程的 stdout/stderr 分别是独立条目；超过限制时会在清单和读取结果中标记 `storage_truncated=true`。该限制不替代进程、搜索和 Git 工具本身的采集上限。
 
 ## Policy
 

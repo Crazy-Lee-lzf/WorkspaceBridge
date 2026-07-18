@@ -1,14 +1,68 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 35 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 37 个 `wb_*` 工具。
 
 ## 系统检查
 
 - `wb_get_capabilities`
 - `wb_get_system_info`
+- `wb_read_result`
+- `wb_read_result_range`
 - `wb_get_disk_usage`
 - `wb_list_processes`
 - `wb_list_ports`
+
+
+## 大型结果引用
+
+进程、Shell、后台 Job 日志、文本搜索或 Git Diff 的正文被 `summary`、`tail`、`errors` 或全局输出上限省略时，如果原始正文达到 1000 个字符，结果会附带：
+
+```json
+{
+  "result_ref": "res_0123456789abcdef",
+  "result_entries": ["stdout", "stderr"],
+  "result_storage_truncated": false
+}
+```
+
+服务端将结果保存在自己的 `result_dir` 中，不会向 MCP 客户端暴露本地文件路径。当前条目名称包括：
+
+- 进程、Shell 和后台 Job 日志：`stdout`、`stderr`；
+- 文本搜索：`matches`，格式为每行一个 JSON 对象的 JSONL；
+- Git Diff：`diff`。
+
+不提供 `entry` 时，`wb_read_result` 只返回清单和元数据：
+
+```json
+{
+  "result_ref": "res_0123456789abcdef"
+}
+```
+
+按字符分页读取：
+
+```json
+{
+  "result_ref": "res_0123456789abcdef",
+  "entry": "stdout",
+  "offset_chars": 0,
+  "max_chars": 10000
+}
+```
+
+按行范围读取：
+
+```json
+{
+  "result_ref": "res_0123456789abcdef",
+  "entry": "diff",
+  "start_line": 120,
+  "end_line": 200,
+  "max_chars": 20000
+}
+```
+
+`source_truncated=true` 表示原工具在采集阶段已经达到自己的结果上限，例如搜索达到 `max_results`；`storage_truncated=true` 表示服务端结果条目超过 `max_result_mb`，存储副本也被截断。两种情况都会显式返回，不能把引用误认为绝对完整的原始数据。结果读取器是只读工具，可以放入顺序或并行 `wb_batch`。首版不自动清理历史引用，运行维护阶段应结合磁盘使用情况清理 `result_dir`；后续会增加正式保留策略。
 
 ## 批处理
 
@@ -211,7 +265,7 @@ WorkspaceBridge 当前公开 35 个 `wb_*` 工具。
 - `wb_read_job_log`
 - `wb_stop_job`
 
-能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。进程结果始终提供退出码、耗时、超时状态、stdout/stderr 字符数与行数以及最后一条有效输出；选择紧凑模式时不需要先返回完整日志。
+能用 `wb_run_process` 时优先使用参数数组，减少 Shell 解析和转义风险。耗时构建、测试或导出任务使用后台任务接口。进程结果始终提供退出码、耗时、超时状态、stdout/stderr 字符数与行数以及最后一条有效输出；选择紧凑模式时不需要先返回完整日志；正文足够大且被省略时会附带 `result_ref`。
 
 `wb_wait_job` 用一次有超时的等待替代连续调用 `wb_get_job_status`。等待期间使用条件变量，不占用额外后台任务执行槽位；MCP 服务会在线程中执行等待，不阻塞其他工具请求。
 

@@ -3,6 +3,7 @@ import sys
 import pytest
 
 from workspace_bridge.audit import AuditLogger
+from workspace_bridge.results import ResultStore
 from workspace_bridge.tools.process import ProcessTools
 
 
@@ -89,3 +90,25 @@ def test_invalid_process_return_mode_is_rejected_before_execution(config) -> Non
             root="workspace",
             return_mode="invalid",
         )
+
+
+
+def test_process_summary_creates_readable_result_reference(config) -> None:
+    audit = AuditLogger(config.state.database)
+    store = ResultStore(config, audit)
+    tools = ProcessTools(config, audit, store)
+    result = tools.run_process(
+        "req_process_ref",
+        sys.executable,
+        ["-c", "print('line-value-' * 300)"],
+        root="workspace",
+        return_mode="summary",
+    )
+
+    assert result["result_ref"].startswith("res_")
+    assert result["result_entries"] == ["stdout"]
+    chunk = store.read_result(
+        "req_read_process_ref", result["result_ref"], "stdout", max_chars=50
+    )
+    assert chunk["content"].startswith("line-value-")
+    assert chunk["has_more"] is True
