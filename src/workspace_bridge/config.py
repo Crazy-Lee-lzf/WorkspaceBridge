@@ -81,6 +81,15 @@ class GitConfig(BaseModel):
     allow_force: bool = False
 
 
+class WorkflowsConfig(BaseModel):
+    enabled: bool = True
+    directory: str = "workflows"
+    max_definitions: int = Field(default=100, ge=1, le=500)
+    max_file_kb: int = Field(default=256, ge=1, le=1024)
+    max_inputs: int = Field(default=20, ge=1, le=100)
+    max_input_chars: int = Field(default=50000, ge=1000, le=1000000)
+
+
 class Config(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     state: StateConfig = Field(default_factory=StateConfig)
@@ -89,6 +98,7 @@ class Config(BaseModel):
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     git: GitConfig = Field(default_factory=GitConfig)
+    workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     roots: list[RootConfig] = Field(default_factory=list)
 
     def get_root_by_name(self, name: str) -> RootConfig | None:
@@ -114,6 +124,8 @@ def load_config(path: str | os.PathLike[str]) -> Config:
     for field in ("database", "artifact_dir", "trash_dir", "job_dir", "task_dir", "result_dir", "log_dir", "pid_file"):
         setattr(config.state, field, _resolve_path(getattr(config.state, field), base_dir))
 
+    config.workflows.directory = _resolve_path(config.workflows.directory, base_dir)
+
     for root in config.roots:
         root.path = _resolve_path(root.path, base_dir)
 
@@ -129,3 +141,4 @@ def _ensure_dirs(config: Config) -> None:
     for value in (config.state.artifact_dir, config.state.trash_dir, config.state.job_dir, config.state.task_dir, config.state.result_dir, config.state.log_dir):
         Path(value).mkdir(parents=True, exist_ok=True)
     Path(config.state.pid_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(config.workflows.directory).mkdir(parents=True, exist_ok=True)

@@ -20,6 +20,9 @@ job_dir = "data/jobs"
 log_dir = "data/logs"
 pid_file = "data/service.pid"
 
+[workflows]
+directory = "configured-workflows"
+
 [[roots]]
 name = "workspace"
 path = "code"
@@ -31,3 +34,5 @@ path = "code"
     assert Path(config.state.database) == tmp_path / "data" / "state.db"
     assert Path(config.roots[0].path) == workspace
     assert Path(config.state.artifact_dir).is_dir()
+    assert Path(config.workflows.directory) == tmp_path / "configured-workflows"
+    assert Path(config.workflows.directory).is_dir()

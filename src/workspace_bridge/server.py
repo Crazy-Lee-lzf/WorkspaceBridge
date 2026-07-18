@@ -23,6 +23,7 @@ from .approvals import audit_command
 from .audit import AuditLogger
 from .batch import BatchExecutor
 from .config import Config, load_config
+from .configured_workflows import ConfiguredWorkflowManager
 from .jobs import JobManager
 from .output import RETURN_MODES
 from .project_context import ProjectContextTools
@@ -56,7 +57,8 @@ TOOL_DEFINITIONS = [
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
     {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
     {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "wb_run_workflow", "description": "Run one fixed built-in project workflow without accepting arbitrary workflow definitions.", "inputSchema": {"type": "object", "properties": {"workflow": {"type": "string", "enum": ["project-preflight", "verify-changes", "git-preflight"]}, "root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 300}, "run_ruff": {"type": "boolean", "default": True}, "run_pytest": {"type": "boolean", "default": True}, "include_doctor": {"type": "boolean", "default": False}}, "required": ["workflow"]}},
+    {"name": "wb_list_workflows", "description": "List built-in and reloadable configured workflows with bounded filtering and optional single-workflow details.", "inputSchema": {"type": "object", "properties": {"workflow": {"type": "string"}, "include_details": {"type": "boolean", "default": False}, "include_invalid": {"type": "boolean", "default": True}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}}},
+    {"name": "wb_run_workflow", "description": "Run a built-in workflow or a validated configured workflow with typed inputs.", "inputSchema": {"type": "object", "properties": {"workflow": {"type": "string"}, "inputs": {"type": "object", "description": "Typed inputs declared by a configured workflow."}, "root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 300}, "run_ruff": {"type": "boolean", "default": True}, "run_pytest": {"type": "boolean", "default": True}, "include_doctor": {"type": "boolean", "default": False}}, "required": ["workflow"]}},
     {"name": "wb_project_context", "description": "Build a bounded live project-context snapshot with a deterministic context version.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "preview_chars": {"type": "integer", "minimum": 1, "maximum": 4000, "default": 1000}, "max_recent_files": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}, "max_structure_entries": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}}},
     {"name": "wb_batch", "description": "Execute a bounded dependency-aware batch with previous-result references and explicit failure compensation without bypassing validation or audit.", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sequential", "parallel"], "default": "sequential"}, "stop_on_error": {"type": "boolean", "default": True}, "return_mode": {"type": "string", "enum": ["summary", "errors", "full"], "default": "summary"}, "operations": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object", "default": {}, "description": "Tool arguments. Any nested value may be a bounded reference object: {$ref: dependency id, path: [result, ...], optional select, take, or default}."}, "depends_on": {"type": "array", "uniqueItems": True, "items": {"type": "string"}, "default": []}, "on_failure": {"type": "string", "enum": ["inherit", "continue", "stop", "compensate"], "default": "inherit"}, "compensation": {"type": "object", "description": "Explicit best-effort compensation executed only when this operation fails and on_failure=compensate. Sequential mode only.", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object", "default": {}}, "after": {"type": "string", "enum": ["continue", "stop"], "default": "stop"}}, "required": ["tool"]}}, "required": ["id", "tool"]}}}, "required": ["operations"]}},
 
@@ -133,15 +135,23 @@ class WorkspaceBridgeServer:
         self.storage_manager = StorageManager(
             config, self.audit, self.job_manager, self.task_manager
         )
-        self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
+        batch_allowed_tools = set(TOOL_NAMES) - {
+            "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
+            "wb_cleanup_storage", "wb_wait_task", "wb_cancel_task",
+        }
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
-            allowed_tools=set(TOOL_NAMES) - {
-                "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
-                "wb_cleanup_storage", "wb_wait_task", "wb_cancel_task",
-            },
+            allowed_tools=batch_allowed_tools,
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
+        )
+        self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
+        self.configured_workflows = ConfiguredWorkflowManager(
+            config,
+            self.audit,
+            self.batch_executor,
+            batch_allowed_tools,
+            WorkflowRunner.WORKFLOW_NAMES,
         )
 
     @staticmethod
@@ -183,7 +193,9 @@ class WorkspaceBridgeServer:
         started = time.time()
         task_id = None
         try:
-            self.audit.log_request(request_id, tool_name, params)
+            self.audit.log_request(
+                request_id, tool_name, self._request_audit_params(tool_name, params)
+            )
             if self._should_track_task(request_id, tool_name):
                 task_type = TRACKED_TASK_TOOLS[tool_name]
                 task_id = self.task_manager.create(
@@ -244,8 +256,21 @@ class WorkspaceBridgeServer:
                 result = self._list_ports()
             elif tool_name == "wb_batch":
                 result = self.batch_executor.execute(request_id, params)
+            elif tool_name == "wb_list_workflows":
+                result = self.configured_workflows.list_workflows(
+                    request_id,
+                    params.get("include_invalid", True),
+                    params.get("workflow"),
+                    params.get("include_details", False),
+                    params.get("limit", 50),
+                )
             elif tool_name == "wb_run_workflow":
-                result = self.workflow_runner.run(request_id, params)
+                if params.get("workflow") in WorkflowRunner.WORKFLOW_NAMES:
+                    if "inputs" in params:
+                        raise ValueError("built-in workflows do not accept inputs")
+                    result = self.workflow_runner.run(request_id, params)
+                else:
+                    result = self.configured_workflows.run(request_id, params)
             elif tool_name == "wb_project_context":
                 result = self.project_context_tools.project_context(
                     request_id, root, params.get("path", ""),
@@ -401,7 +426,11 @@ class WorkspaceBridgeServer:
             "remote_workers": False,
             "agent_execution": False,
             "public_file_transfer": False,
-            "workflows": list(WorkflowRunner.WORKFLOW_NAMES),
+            "workflows": [
+                *WorkflowRunner.WORKFLOW_NAMES,
+                *self.configured_workflows.enabled_names(),
+            ],
+            "workflow_catalog": self.configured_workflows.capability_summary(),
             "task_model": {
                 "statuses": list(TASK_STATUSES),
                 "types": list(TASK_TYPES),
@@ -450,6 +479,19 @@ class WorkspaceBridgeServer:
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
         }
+
+    @staticmethod
+    def _request_audit_params(tool_name: str, params: dict) -> dict:
+        if tool_name != "wb_run_workflow" or not isinstance(params.get("inputs"), dict):
+            return params
+        safe = dict(params)
+        input_names = sorted(str(name) for name in params["inputs"])
+        safe["inputs"] = {
+            "count": len(input_names),
+            "names": input_names[:100],
+            "values_redacted": True,
+        }
+        return safe
 
     @staticmethod
     def _should_track_task(request_id: str, tool_name: str) -> bool:

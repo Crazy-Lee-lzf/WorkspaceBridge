@@ -20,7 +20,7 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 - 服务端 `wb_batch` 批处理，支持受限依赖图、前序结果字段引用、节点级失败策略、显式同步补偿和只读拓扑层并行，减少连续工作流的 MCP 往返次数
 - 一次读取多个文件及按行范围读取长文本，并限制聚合输出大小
 - 高输出工具支持 `full`、`summary`、`tail` 和 `errors` 返回模式，按需压缩进程、搜索、项目检查和 Git 差异结果
-- 内置 `project-preflight`、`verify-changes` 和 `git-preflight` 工作流，将常用项目检查压缩为单次 MCP 调用
+- 内置 `project-preflight`、`verify-changes` 和 `git-preflight` 工作流，并支持从受控 JSON 目录热加载带类型输入、工具白名单和固定安全边界的可配置复合工作流
 - `wb_project_context` 实时聚合 Git、语言、构建系统、说明文档、目录结构和最近文件，并返回可比较的上下文版本
 - `wb_apply_changes` 对多文件写入和补丁进行统一预检、SHA-256 冲突检查、dry-run、快照与失败回滚
 - 服务状态存储可查看占用并按固定保留策略预览或清理任务历史、结果引用、后台 Job、快照、回收站和旧日志

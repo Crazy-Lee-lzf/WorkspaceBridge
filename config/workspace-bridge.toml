@@ -58,6 +58,14 @@ trash_days = 30
 logs_days = 14
 max_cleanup_items = 1000
 
+[workflows]
+enabled = true
+directory = "workflows"
+max_definitions = 100
+max_file_kb = 256
+max_inputs = 20
+max_input_chars = 50000
+
 [git]
 enabled = true
 allow_commit = false

@@ -172,6 +172,37 @@ max_cleanup_items = 1000
 
 所有天数配置最小为 1。`enabled=false` 会禁用实际删除，但状态查询仍然可用。活动 Job、活动统一任务、当前活动日志，以及仍被保留 Job 或任务记录引用的结果不受时间配置影响，始终自动保护。
 
+## Configured workflows
+
+```toml
+[workflows]
+enabled = true
+directory = "workflows"
+max_definitions = 100
+max_file_kb = 256
+max_inputs = 20
+max_input_chars = 50000
+```
+
+`directory` 相对于主 TOML 文件目录解析，因此默认值指向 `config/workflows`。服务不会自动把该目录注册为专用工作区 Root，但它可能被更上层的只读总览 Root 覆盖。为防止工作区写权限持久化修改流程，启动时会拒绝位于任何 `read-write` Root 内的配置工作流目录。
+
+- `enabled`：全局启用或关闭配置工作流；关闭后内置三个工作流仍可使用；
+- `max_definitions`：最多扫描的 `.json` 定义文件数，范围 1～500；超过时配置工作流整体不加载并报告错误；
+- `max_file_kb`：单个定义文件最大大小，范围 1～1024KB；
+- `max_inputs`：单个工作流最多声明的输入数，范围 1～100；
+- `max_input_chars`：单个定义的输入 Schema，以及一次运行全部输入序列化后的最大字符数，范围 1000～1000000。
+
+定义文件采用 UTF-8 JSON，只加载文件名以 `.json` 结尾的普通文件，不跟随符号链接，并拒绝重复对象键和非有限数值。服务在 `wb_list_workflows` 和运行配置工作流前检查目录变化；定义文件本身可热重载。修改以上 TOML 参数或目录路径后需要重启 WorkspaceBridge。
+
+仓库提供：
+
+```text
+config/workflows/README.md
+config/workflows/project-summary.json.example
+```
+
+复制示例为新的 `.json` 文件前，应先检查其 `allowed_tools`、输入 Root 枚举和写操作风险。定义错误由 `wb_list_workflows` 返回，不会自动执行。
+
 ## Git
 
 ```toml

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -28,6 +29,7 @@ class BatchExecutor:
         "wb_get_capabilities",
         "wb_get_system_info",
         "wb_get_storage_status",
+        "wb_list_workflows",
         "wb_get_task",
         "wb_list_tasks",
         "wb_get_disk_usage",
@@ -64,6 +66,19 @@ class BatchExecutor:
         self._max_parallel = max(1, max_parallel)
         self._max_output_chars = max(1000, max_output_chars)
         self._reference_resolver = BatchReferenceResolver()
+
+    def validate_definition(self, params: dict) -> dict:
+        """Validate a reusable Batch definition without executing child tools."""
+        mode, stop_on_error, return_mode, operations = self._validate(copy.deepcopy(params))
+        return {
+            "mode": mode,
+            "stop_on_error": stop_on_error,
+            "return_mode": return_mode,
+            "operations": operations,
+            "operation_count": len(operations),
+            "execution_step_count": len(operations)
+            + sum(operation["compensation"] is not None for operation in operations),
+        }
 
     def execute(self, request_id: str, params: dict) -> dict:
         started = time.perf_counter()

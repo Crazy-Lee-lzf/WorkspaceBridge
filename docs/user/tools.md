@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 44 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -347,11 +347,16 @@ Batch 顶层用 `has_failure_policies`、`has_compensations` 和实际触发时�
 
 禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`，依赖状态元数据在三种模式中均会保留。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。
 
-## 内置工作流
+## 工作流
 
+- `wb_list_workflows`
 - `wb_run_workflow`
 
-`wb_run_workflow` 只执行 WorkspaceBridge 内置模板，不接受任意命令、表达式或仓库自定义工作流。当前支持：
+WorkspaceBridge 同时支持代码内置工作流和受控配置工作流。`wb_list_workflows` 返回两类工作流、配置定义版本、风险级别和有界加载错误；默认只返回紧凑元数据。该工具只读，可放入顺序或并行 `wb_batch`。
+
+### 内置工作流
+
+当前内置模板为：
 
 - `project-preflight`：聚合顶层目录、项目语言、构建文件、README/CLAUDE.md/AGENTS.md 元数据、Git 状态和最近提交；
 - `verify-changes`：执行固定的 Git whitespace 检查，并在检测到 Python 项目时执行 Ruff 和 pytest；
@@ -370,15 +375,146 @@ Batch 顶层用 `has_failure_policies`、`has_compensations` 和实际触发时�
 }
 ```
 
-三个工作流均支持 `full`、`summary`、`tail` 和 `errors`。`verify-changes` 的 `timeout_sec` 是每个固定验证命令的超时；`include_doctor=true` 时只识别内置固定路径 `scripts/windows/doctor.cmd` 或 `scripts/doctor.sh`，不会搜索或执行其他脚本。
+三个内置工作流均支持 `full`、`summary`、`tail` 和 `errors`。`verify-changes` 的 `timeout_sec` 是每个固定验证命令的超时；`include_doctor=true` 时只识别固定路径 `scripts/windows/doctor.cmd` 或 `scripts/doctor.sh`。
 
-工作流中的子步骤继续调用原有工具，因此 Root 权限、进程权限、超时和审计仍然生效。`verify-changes` 需要目标 Root 允许进程执行；所有工作流只检查和验证，不会自动修改文件、暂存、commit 或 push。`wb_run_workflow` 不允许嵌入 `wb_batch`。
-
-`git-preflight` 同时返回两个判定：
+`git-preflight` 同时返回：
 
 - `safe_to_commit_staged`：已有暂存文件，且暂存内容没有冲突、whitespace 错误、敏感路径或运行产物；
 - `ready_for_commit`：在上述条件之外，工作区还不存在未暂存和未跟踪文件。
 
+### 可配置复合工作流
+
+配置工作流是经过加载时完整预检、随后复用 Batch 调度器执行的命名 JSON 模板。默认目录为 `config/workflows`；该目录必须位于所有 `read-write` Root 之外，可以位于只读总览 Root 内。只有扩展名恰好为 `.json` 的 UTF-8 文件会加载，`.json.example` 可作为不会执行的示例。
+
+调用前可查看当前目录状态：
+
+```json
+{
+  "include_invalid": true,
+  "limit": 50
+}
+```
+
+`wb_list_workflows` 返回：
+
+- `built_in`：三个代码内置工作流；
+- `configured`：已经成功加载的配置工作流；默认包含名称、步骤数、输入数、工具数、风险级别、版本和 `definition_hash`；
+- `invalid`：单个配置文件的有界错误；一个坏文件不会禁用其他有效工作流；
+- `revision`：当前已加载目录状态的确定性摘要。
+
+默认单类最多返回 50 项，可用 `limit=1..100` 调整；`counts` 表示匹配总数，`returned` 表示本次实际返回数，超限时 `truncated=true`。查看某一个配置工作流的完整输入 Schema、允许工具和输入引用时，必须同时提供名称过滤和详情开关：
+
+```json
+{
+  "workflow": "project-summary",
+  "include_details": true,
+  "include_invalid": true
+}
+```
+
+`include_details=true` 不允许用于未过滤的全目录列表，避免大量枚举值或默认值形成过大 MCP 响应。
+
+定义示例：
+
+```json
+{
+  "name": "project-summary",
+  "description": "Collect project context and Git status.",
+  "version": "1",
+  "enabled": true,
+  "inputs": {
+    "root": {
+      "type": "string",
+      "required": true,
+      "enum": ["test-workspace"],
+      "max_length": 64
+    },
+    "path": {
+      "type": "string",
+      "default": "",
+      "max_length": 500
+    }
+  },
+  "allowed_tools": [
+    "wb_project_context",
+    "wb_git_status"
+  ],
+  "mode": "parallel",
+  "stop_on_error": false,
+  "return_mode": "summary",
+  "operations": [
+    {
+      "id": "context",
+      "tool": "wb_project_context",
+      "arguments": {
+        "root": {"$input": "root"},
+        "path": {"$input": "path"},
+        "return_mode": "summary"
+      }
+    },
+    {
+      "id": "git-status",
+      "tool": "wb_git_status",
+      "arguments": {
+        "root": {"$input": "root"},
+        "path": {"$input": "path"}
+      }
+    }
+  ]
+}
+```
+
+运行配置工作流只允许顶层字段 `workflow`、`inputs` 和可选 `return_mode`：
+
+```json
+{
+  "workflow": "project-summary",
+  "inputs": {
+    "root": "test-workspace",
+    "path": ""
+  },
+  "return_mode": "summary"
+}
+```
+
+`$input` 必须是唯一字段的完整对象，不能进行字符串插值：
+
+```json
+{"$input": "root"}
+```
+
+不支持 `${root}`、模板函数、任意 JSONPath、条件表达式或代码。输入类型限于：
+
+```text
+string
+integer
+number
+boolean
+string_array
+integer_array
+number_array
+boolean_array
+```
+
+标量输入可声明 `enum`；字符串可声明 `min_length/max_length`；数值可声明 `minimum/maximum`；数组可声明 `min_items/max_items`。每个输入必须 `required=true` 或提供类型正确的 `default`。未知输入、缺失必填输入、类型错误和超限值会在任何子工具执行前拒绝。
+
+配置定义的安全边界：
+
+- 名称只能使用小写字母、数字、点、下划线和连字符，不能覆盖内置名称；
+- 必须显式声明非空 `allowed_tools`，每个普通步骤和补偿工具都必须属于该集合；
+- 每个定义仍受 Batch 最多 20 个普通步骤与补偿定义总数限制；
+- `depends_on`、`$ref`、`on_failure` 和 `compensation` 完全复用 Batch 的现有校验和执行语义；
+- 异步 `wb_start_job` 禁止使用；`wb_batch`、`wb_run_workflow`、`wb_apply_changes`、等待/取消和实际存储清理等原本不允许嵌套 Batch 的工具也不能使用；
+- 解析后的所有参数仍经过目标工具自己的 Schema、Root、路径、进程、Shell、超时和审计检查；
+- 配置工作流不是事务；显式补偿仍是尽力而为的独立工具调用；
+- 配置文件、输入数、输入字符数、占位符数、嵌套深度和数组长度都有固定上限；
+- JSON 的重复对象键、`NaN`、`Infinity` 和 `-Infinity` 被拒绝；符号链接定义文件不加载。
+
+配置目录在每次列出或运行前按文件名、修改时间和大小检查变化，因此新增、修改或删除 `.json` 定义通常不需要重启服务。修改主 TOML 中的 `[workflows]` 配置仍需要重启。若文件修改时间和大小都未变化，服务可能沿用现有定义；编辑工具应正常更新文件元数据。
+
+配置工作流结果包含 `workflow_kind=configured`、`workflow_version`、`definition_hash`、`source_file`、底层 `batch_id`、步骤结果和统一任务 `task_id`。配置工作流请求 `tail` 时，首版应用 Batch 的 `summary` 输出，因为 Batch 本身没有独立的 tail 模式；结果会显式返回 `return_mode_applied=summary`。当 `full/errors` 因 Batch 输出上限降级时，也会透传 `truncated=true` 和实际应用的返回模式。
+
+内置和配置工作流的子步骤都继续调用原有工具，因此不会绕过权限或审计，也不会为每个子步骤重复创建统一任务记录。配置工作流顶层审计只保存输入名称和数量，不重复保存完整输入值；实际子工具仍按原有脱敏和截断规则记录操作参数。`wb_run_workflow` 本身不允许嵌入 `wb_batch`。
 
 ## 项目上下文快照
 

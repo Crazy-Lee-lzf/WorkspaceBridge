@@ -22,7 +22,7 @@ The Chinese README is the default project overview. This English version is prov
 - Server-side `wb_batch` execution with bounded dependency graphs, previous-result references, per-operation failure policy, explicit synchronous compensation, and read-only topological-layer parallelism
 - Multi-file and line-range reads with bounded aggregate output
 - Compact `full`, `summary`, `tail`, and `errors` modes for process, search, project inspection, and Git diff output
-- Built-in `project-preflight`, `verify-changes`, and `git-preflight` workflows for single-call project checks
+- Built-in project workflows plus reloadable configured JSON workflows with typed inputs, explicit tool allowlists, and bounded Batch orchestration
 - `wb_project_context` live snapshots covering Git state, languages, build systems, instruction documents, structure, recent files, and a comparable context version
 - `wb_apply_changes` preflighted multi-file write/patch transactions with SHA-256 checks, dry-run, snapshots, and rollback
 - Retention-aware storage status and dry-run-first cleanup for task history, result references, Jobs, snapshots, recoverable trash, and old logs

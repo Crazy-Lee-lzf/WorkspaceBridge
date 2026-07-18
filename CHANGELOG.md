@@ -16,6 +16,7 @@ All notable changes to WorkspaceBridge are documented here.
 - Compact `full`, `summary`, `tail`, and `errors` output modes for process, Shell, text search, project inspection, and Git diff tools.
 - `wb_wait_job` for condition-based background-job waiting with separate job-timeout and wait-timeout semantics.
 - `wb_run_workflow` with fixed `project-preflight`, `verify-changes`, and `git-preflight` templates.
+- `wb_list_workflows` and reloadable configured JSON workflows with typed inputs, exact `$input` placeholders, explicit tool allowlists, definition hashes, invalid-file isolation, and reuse of bounded Batch dependencies, result references, failure policies, and compensation.
 - `wb_project_context` for bounded live project snapshots with Git state, languages, build systems, instruction documents, structure, recent files, and a deterministic context version.
 - `wb_apply_changes` for preflighted multi-file write/patch transactions with dry-run, SHA-256 conflict checks, snapshots, and rollback on failure.
 - `wb_get_storage_status` and dry-run-first `wb_cleanup_storage` for retention-aware management of results, jobs, snapshots, recoverable trash, and old logs.

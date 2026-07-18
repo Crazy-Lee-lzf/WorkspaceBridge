@@ -10,6 +10,7 @@ from workspace_bridge.config import (
     RetentionConfig,
     RootConfig,
     StateConfig,
+    WorkflowsConfig,
 )
 
 
@@ -44,5 +45,6 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             logs_days=1,
             max_cleanup_items=100,
         ),
+        workflows=WorkflowsConfig(directory=str(data / "workflows")),
         roots=[RootConfig(name="workspace", path=str(workspace_dir))],
     )

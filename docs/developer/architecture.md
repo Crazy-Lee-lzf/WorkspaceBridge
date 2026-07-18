@@ -33,6 +33,7 @@ WorkspaceBridge MCP server
 - `filenames.py`：把嵌套请求 ID 转换为有界、跨平台安全且带哈希防碰撞的文件名片段。
 - `batch_references.py`：Batch 参数中的受限前序结果字段引用、字面量默认值、列表截取/字段选择以及大小和深度限制。
 - `workflows.py`：固定内置项目工作流。
+- `configured_workflows.py`：受控 JSON 工作流目录、热重载、类型化输入、`$input` 注入、工具白名单、定义哈希和 Batch 复用。
 - `transactions.py`：多文件预检、事务写入和失败回滚。
 - `results.py`：大型结果引用存储与分页读取。
 - `storage.py`：Job、任务、结果、快照、回收站和日志的保留状态与清理。
@@ -49,6 +50,8 @@ WorkspaceBridge MCP server
 `BatchExecutor` 在执行前完成全部节点 ID、工具白名单、`depends_on` 引用和循环依赖校验。顺序模式一次执行一个就绪节点；并行模式只并发同一拓扑层中的只读节点。依赖失败不会调用下游工具，而是生成带直接阻塞来源的 `blocked` 结果。
 
 `BatchReferenceResolver` 在图校验后递归预检每个操作参数中的 `$ref` 描述符。引用源必须是直接依赖，路径只能从源统一响应的 `result` 开始。节点就绪后、原工具分发前才解析引用，并把深拷贝后的普通 JSON 值传入原工具；解析错误被包装成子操作级 `BATCH_REFERENCE_ERROR`，不会跳过目标工具原有权限边界。
+
+`ConfiguredWorkflowManager` 只从主配置解析出的专用目录加载普通 `.json` 文件，不自动把定义目录注册为专用工作区 Root，并拒绝该目录位于任何可写 Root 内。加载时先验证文件类型、大小、JSON 有限数值、名称冲突、输入 Schema、显式 `allowed_tools`、`$input` 占位符和完整 Batch 图；有效定义以不可变副本替换当前注册表，坏文件仅进入错误清单。运行时验证输入并深拷贝替换 `$input`，再调用同一个 `BatchExecutor`；子工具继续走 `WorkspaceBridgeServer.dispatch()`，因此保留原有权限和审计。目录签名未变化时不重新解析，变化时在下一次列出或运行前原子重载。
 
 失败处理在顺序节点返回后立即执行。`inherit` 根据顶层 `stop_on_error` 解析为 stop/continue；显式 `compensate` 在同一请求线程中调用一个经过完整分发链的同步工具，并把结果嵌套回原失败节点。补偿定义与普通操作共同占用 20 个执行步骤上限。补偿失败强制停止后续未执行节点；成功后由 `after` 决定继续或停止。并行模式不接受 stop/compensate，以避免对同层已经启动的节点产生虚假取消承诺。
 

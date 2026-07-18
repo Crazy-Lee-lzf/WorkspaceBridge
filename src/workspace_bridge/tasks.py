@@ -451,7 +451,21 @@ class TaskManager:
         if operation == "wb_run_workflow":
             raw = str(result.get("status", "failed"))
             status = {"passed": "succeeded", "partial": "partial"}.get(raw, "failed")
-            summary = self._select(result, "workflow_id", "workflow", "status", "root", "path", "duration_ms")
+            summary = self._select(
+                result,
+                "workflow_id",
+                "workflow",
+                "workflow_kind",
+                "workflow_version",
+                "definition_hash",
+                "batch_id",
+                "return_mode_applied",
+                "truncated",
+                "status",
+                "root",
+                "path",
+                "duration_ms",
+            )
             check_counts = self._nested_counts(result)
             if check_counts:
                 summary["counts"] = check_counts

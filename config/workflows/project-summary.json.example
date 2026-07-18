@@ -1,0 +1,44 @@
+{
+  "name": "project-summary",
+  "description": "Collect project context and Git status through a reusable configured workflow.",
+  "version": "1",
+  "enabled": true,
+  "inputs": {
+    "root": {
+      "type": "string",
+      "required": true,
+      "max_length": 64
+    },
+    "path": {
+      "type": "string",
+      "default": "",
+      "max_length": 500
+    }
+  },
+  "allowed_tools": [
+    "wb_project_context",
+    "wb_git_status"
+  ],
+  "mode": "parallel",
+  "stop_on_error": false,
+  "return_mode": "summary",
+  "operations": [
+    {
+      "id": "context",
+      "tool": "wb_project_context",
+      "arguments": {
+        "root": {"$input": "root"},
+        "path": {"$input": "path"},
+        "return_mode": "summary"
+      }
+    },
+    {
+      "id": "git-status",
+      "tool": "wb_git_status",
+      "arguments": {
+        "root": {"$input": "root"},
+        "path": {"$input": "path"}
+      }
+    }
+  ]
+}
