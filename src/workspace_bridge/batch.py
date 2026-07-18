@@ -20,6 +20,10 @@ class BatchExecutor:
 
     MAX_OPERATIONS = 20
     MAX_DEPENDENCY_DEPTH = 20
+    FAILURE_POLICIES = {"inherit", "continue", "stop", "compensate"}
+    COMPENSATION_AFTER = {"continue", "stop"}
+    COMPENSATION_KEYS = {"tool", "arguments", "after"}
+    COMPENSATION_FORBIDDEN_TOOLS = {"wb_start_job"}
     PARALLEL_SAFE_TOOLS = {
         "wb_get_capabilities",
         "wb_get_system_info",
@@ -79,7 +83,22 @@ class BatchExecutor:
         failed = sum(item["status"] == "failed" for item in raw_results)
         skipped = sum(item["status"] == "skipped" for item in raw_results)
         blocked = sum(item["status"] == "blocked" for item in raw_results)
-        references_resolved = sum(item.get("references_resolved", 0) for item in raw_results)
+        primary_references_resolved = sum(
+            item.get("references_resolved", 0) for item in raw_results
+        )
+        compensation_items = [
+            item["compensation"]
+            for item in raw_results
+            if isinstance(item.get("compensation"), dict)
+        ]
+        compensation_counts = {
+            "attempted": len(compensation_items),
+            "succeeded": sum(item["status"] == "succeeded" for item in compensation_items),
+            "failed": sum(item["status"] == "failed" for item in compensation_items),
+        }
+        references_resolved = primary_references_resolved + sum(
+            item.get("references_resolved", 0) for item in compensation_items
+        )
         counts = {
             "total": len(raw_results),
             "succeeded": succeeded,
@@ -94,13 +113,28 @@ class BatchExecutor:
             "stop_on_error": stop_on_error,
             "return_mode": return_mode,
             "has_dependencies": any(operation["depends_on"] for operation in operations),
-            "has_references": any(operation["reference_count"] for operation in operations),
+            "has_references": any(
+                operation["reference_count"]
+                or (
+                    operation["compensation"] is not None
+                    and operation["compensation"].get("reference_count", 0)
+                )
+                for operation in operations
+            ),
             "references_resolved": references_resolved,
+            "has_failure_policies": any(
+                operation["on_failure"] != "inherit" for operation in operations
+            ),
+            "has_compensations": any(
+                operation["compensation"] is not None for operation in operations
+            ),
             "duration_ms": int((time.perf_counter() - started) * 1000),
             "counts": counts,
             "operations": formatted,
             "truncated": False,
         }
+        if compensation_counts["attempted"]:
+            result["compensations"] = compensation_counts
         return self._enforce_output_limit(result, raw_results)
 
     def _validate(self, params: dict) -> tuple[str, bool, str, list[dict]]:
@@ -133,6 +167,8 @@ class BatchExecutor:
             tool = operation.get("tool")
             arguments = operation.get("arguments", {})
             depends_on = operation.get("depends_on", [])
+            on_failure = operation.get("on_failure", "inherit")
+            compensation = operation.get("compensation")
             if not isinstance(operation_id, str) or not self._ID_PATTERN.fullmatch(operation_id):
                 raise ValueError(f"operations[{index}].id is invalid")
             if operation_id in seen_ids:
@@ -155,12 +191,28 @@ class BatchExecutor:
                 raise ValueError(f"operations[{index}].depends_on contains an invalid id")
             if len(depends_on) != len(set(depends_on)):
                 raise ValueError(f"operations[{index}].depends_on contains duplicates")
+            if not isinstance(on_failure, str) or on_failure not in self.FAILURE_POLICIES:
+                raise ValueError(
+                    f"operations[{index}].on_failure must be inherit, continue, stop, or compensate"
+                )
+            if mode == "parallel" and on_failure in {"stop", "compensate"}:
+                raise ValueError(
+                    f"parallel mode does not support on_failure={on_failure}"
+                )
+            normalized_compensation = self._validate_compensation_definition(
+                index,
+                operation_id,
+                on_failure,
+                compensation,
+            )
             validated.append(
                 {
                     "id": operation_id,
                     "tool": tool,
                     "arguments": arguments,
                     "depends_on": list(depends_on),
+                    "on_failure": on_failure,
+                    "compensation": normalized_compensation,
                 }
             )
 
@@ -175,6 +227,14 @@ class BatchExecutor:
                 raise ValueError(
                     f"operation {operation_id} depends on unknown operations: {', '.join(unknown)}"
                 )
+        compensation_count = sum(
+            operation["compensation"] is not None for operation in validated
+        )
+        if len(validated) + compensation_count > self.MAX_OPERATIONS:
+            raise ValueError(
+                "operations plus compensation definitions has too many execution steps; "
+                f"limit is {self.MAX_OPERATIONS}"
+            )
         self._validate_dependency_graph(validated)
         for operation in validated:
             operation["reference_count"] = self._reference_resolver.validate_operation(
@@ -183,7 +243,75 @@ class BatchExecutor:
                 operation["depends_on"],
                 known_ids,
             )
+            compensation_definition = operation["compensation"]
+            if compensation_definition is not None:
+                compensation_definition["reference_count"] = (
+                    self._reference_resolver.validate_operation(
+                        f"{operation['id']}.compensation",
+                        compensation_definition["arguments"],
+                        operation["depends_on"],
+                        known_ids,
+                    )
+                )
+                total_references = (
+                    operation["reference_count"]
+                    + compensation_definition["reference_count"]
+                )
+                if total_references > self._reference_resolver.MAX_REFERENCES_PER_OPERATION:
+                    raise ValueError(
+                        f"operation {operation['id']} and its compensation references exceed "
+                        f"maximum of {self._reference_resolver.MAX_REFERENCES_PER_OPERATION}"
+                    )
         return mode, stop_on_error, return_mode, validated
+
+    def _validate_compensation_definition(
+        self,
+        index: int,
+        operation_id: str,
+        on_failure: str,
+        compensation: Any,
+    ) -> dict | None:
+        if on_failure != "compensate":
+            if compensation is not None:
+                raise ValueError(
+                    f"operations[{index}].compensation requires on_failure=compensate"
+                )
+            return None
+        if not isinstance(compensation, dict):
+            raise ValueError(
+                f"operations[{index}].compensation must be an object when on_failure=compensate"
+            )
+        unknown_keys = sorted(set(compensation) - self.COMPENSATION_KEYS)
+        if unknown_keys:
+            raise ValueError(
+                f"operations[{index}].compensation contains unsupported keys: "
+                f"{', '.join(unknown_keys)}"
+            )
+        tool = compensation.get("tool")
+        arguments = compensation.get("arguments", {})
+        after = compensation.get("after", "stop")
+        if not isinstance(tool, str) or tool not in self._allowed_tools:
+            raise ValueError(
+                f"operations[{index}].compensation uses unknown batch tool: {tool}"
+            )
+        if tool in self.COMPENSATION_FORBIDDEN_TOOLS:
+            raise ValueError(
+                f"operations[{index}].compensation tool must complete synchronously: {tool}"
+            )
+        if not isinstance(arguments, dict):
+            raise ValueError(
+                f"operations[{index}].compensation.arguments must be an object"
+            )
+        if not isinstance(after, str) or after not in self.COMPENSATION_AFTER:
+            raise ValueError(
+                f"operations[{index}].compensation.after must be continue or stop"
+            )
+        return {
+            "id": f"{operation_id}.compensation",
+            "tool": tool,
+            "arguments": arguments,
+            "after": after,
+        }
 
     def _validate_dependency_graph(self, operations: list[dict]) -> None:
         dependencies = {
@@ -237,6 +365,7 @@ class BatchExecutor:
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "on_failure": operation["on_failure"],
             "references_declared": operation["reference_count"],
             "references_resolved": references_resolved,
             "status": "succeeded" if response.get("ok") else "failed",
@@ -291,6 +420,15 @@ class BatchExecutor:
                     for item in items:
                         completed[item["id"]] = item
                         pending.remove(item["id"])
+                        if item["status"] == "failed":
+                            item["failure_policy"] = self._effective_failure_policy(
+                                next(
+                                    operation
+                                    for operation in executable
+                                    if operation["id"] == item["id"]
+                                ),
+                                stop_on_error,
+                            )
                     progressed = True
                 else:
                     for operation in executable:
@@ -298,9 +436,16 @@ class BatchExecutor:
                         completed[item["id"]] = item
                         pending.remove(item["id"])
                         progressed = True
-                        if item["status"] == "failed" and stop_on_error:
-                            stop_requested = True
-                            break
+                        if item["status"] == "failed":
+                            stop_requested = self._handle_failure(
+                                request_id,
+                                operation,
+                                item,
+                                completed,
+                                stop_on_error,
+                            )
+                            if stop_requested:
+                                break
 
             if not progressed:
                 unresolved = ", ".join(
@@ -309,6 +454,73 @@ class BatchExecutor:
                 raise RuntimeError(f"batch dependency scheduler stalled: {unresolved}")
 
         return [completed[operation["id"]] for operation in operations]
+
+    @staticmethod
+    def _effective_failure_policy(operation: dict, stop_on_error: bool) -> str:
+        configured = operation["on_failure"]
+        if configured != "inherit":
+            return configured
+        return "stop" if stop_on_error else "continue"
+
+    def _handle_failure(
+        self,
+        request_id: str,
+        operation: dict,
+        item: dict,
+        completed: dict[str, dict],
+        stop_on_error: bool,
+    ) -> bool:
+        policy = self._effective_failure_policy(operation, stop_on_error)
+        item["failure_policy"] = policy
+        if policy == "continue":
+            return False
+        if policy == "stop":
+            return True
+        compensation = self._execute_compensation(
+            request_id,
+            operation,
+            completed,
+        )
+        item["compensation"] = compensation
+        item["compensated"] = compensation["status"] == "succeeded"
+        return compensation["status"] != "succeeded" or compensation["after"] == "stop"
+
+    def _execute_compensation(
+        self,
+        request_id: str,
+        operation: dict,
+        completed: dict[str, dict],
+    ) -> dict:
+        definition = operation["compensation"]
+        if definition is None:  # pragma: no cover - guarded by validation
+            raise RuntimeError("compensation definition is missing")
+        child_request_id = f"{request_id}:{operation['id']}:compensation"
+        try:
+            arguments, references_resolved = self._reference_resolver.resolve(
+                definition["arguments"], completed
+            )
+        except BatchReferenceError as exc:
+            response = self._reference_error_response(
+                definition["tool"],
+                child_request_id,
+                str(exc),
+            )
+            references_resolved = 0
+        else:
+            response = self._dispatch(
+                child_request_id,
+                definition["tool"],
+                arguments,
+            )
+        return {
+            "id": definition["id"],
+            "tool": definition["tool"],
+            "after": definition["after"],
+            "references_declared": definition["reference_count"],
+            "references_resolved": references_resolved,
+            "status": "succeeded" if response.get("ok") else "failed",
+            "response": response,
+        }
 
     def _execute_parallel(
         self,
@@ -338,6 +550,7 @@ class BatchExecutor:
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "on_failure": operation["on_failure"],
             "references_declared": operation["reference_count"],
             "references_resolved": 0,
             "status": "blocked",
@@ -356,6 +569,7 @@ class BatchExecutor:
             "id": operation["id"],
             "tool": operation["tool"],
             "depends_on": operation["depends_on"],
+            "on_failure": operation["on_failure"],
             "references_declared": operation["reference_count"],
             "references_resolved": 0,
             "status": "skipped",
@@ -369,23 +583,30 @@ class BatchExecutor:
         request_id: str,
         message: str,
     ) -> dict:
-        response = {
+        response = BatchExecutor._reference_error_response(
+            operation["tool"], request_id, message
+        )
+        return {
+            "id": operation["id"],
+            "tool": operation["tool"],
+            "depends_on": operation["depends_on"],
+            "on_failure": operation["on_failure"],
+            "references_declared": operation["reference_count"],
+            "references_resolved": 0,
+            "status": "failed",
+            "response": response,
+        }
+
+    @staticmethod
+    def _reference_error_response(tool: str, request_id: str, message: str) -> dict:
+        return {
             "ok": False,
-            "operation": operation["tool"],
+            "operation": tool,
             "request_id": request_id,
             "duration_ms": 0,
             "result": None,
             "warnings": [],
             "errors": [{"code": "BATCH_REFERENCE_ERROR", "message": message}],
-        }
-        return {
-            "id": operation["id"],
-            "tool": operation["tool"],
-            "depends_on": operation["depends_on"],
-            "references_declared": operation["reference_count"],
-            "references_resolved": 0,
-            "status": "failed",
-            "response": response,
         }
 
     def _format_result(self, item: dict, return_mode: str) -> dict:
@@ -396,12 +617,22 @@ class BatchExecutor:
         }
         if item.get("depends_on"):
             base["depends_on"] = item["depends_on"]
+        if item.get("on_failure") != "inherit":
+            base["on_failure"] = item["on_failure"]
+        if "failure_policy" in item:
+            base["failure_policy"] = item["failure_policy"]
+        if "compensated" in item:
+            base["compensated"] = item["compensated"]
         if item.get("references_declared"):
             base["references_declared"] = item["references_declared"]
             base["references_resolved"] = item.get("references_resolved", 0)
         for key in ("blocked_by", "dependency_statuses", "skip_reason"):
             if key in item:
                 base[key] = item[key]
+        if isinstance(item.get("compensation"), dict):
+            base["compensation"] = self._format_compensation(
+                item["compensation"], return_mode
+            )
         response = item.get("response")
         if response is None:
             return base
@@ -416,6 +647,29 @@ class BatchExecutor:
         else:
             base["errors"] = response.get("errors", [])
         return base
+
+    def _format_compensation(self, item: dict, return_mode: str) -> dict:
+        formatted = {
+            "id": item["id"],
+            "tool": item["tool"],
+            "status": item["status"],
+            "after": item["after"],
+        }
+        if item.get("references_declared"):
+            formatted["references_declared"] = item["references_declared"]
+            formatted["references_resolved"] = item.get("references_resolved", 0)
+        response = item["response"]
+        formatted["duration_ms"] = response.get("duration_ms", 0)
+        if return_mode == "full":
+            formatted["response"] = response
+        elif return_mode == "errors":
+            if not response.get("ok"):
+                formatted["response"] = response
+        elif response.get("ok"):
+            formatted["summary"] = self._summarize_value(response.get("result"))
+        else:
+            formatted["errors"] = response.get("errors", [])
+        return formatted
 
     def _summarize_value(self, value: Any) -> Any:
         if value is None or isinstance(value, (bool, int, float)):

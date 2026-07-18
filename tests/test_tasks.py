@@ -135,6 +135,9 @@ def test_task_result_normalization_and_filters(config) -> None:
             "has_dependencies": True,
             "has_references": True,
             "references_resolved": 1,
+            "has_failure_policies": True,
+            "has_compensations": True,
+            "compensations": {"attempted": 1, "succeeded": 1, "failed": 0},
             "counts": {
                 "total": 2,
                 "succeeded": 1,
@@ -157,6 +160,13 @@ def test_task_result_normalization_and_filters(config) -> None:
     assert batch_result["source_id"] == "batch_demo"
     assert batch_result["summary"]["has_references"] is True
     assert batch_result["summary"]["references_resolved"] == 1
+    assert batch_result["summary"]["has_failure_policies"] is True
+    assert batch_result["summary"]["has_compensations"] is True
+    assert batch_result["summary"]["compensations"] == {
+        "attempted": 1,
+        "succeeded": 1,
+        "failed": 0,
+    }
     assert transaction_result["status"] == "succeeded"
     assert transaction_result["source_id"] == "txn_demo"
     assert transaction_result["phase"] == "validated"

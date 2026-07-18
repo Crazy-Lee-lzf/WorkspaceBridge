@@ -190,7 +190,7 @@ WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 
 - `wb_batch`
 
-`wb_batch` 在一次 MCP 请求中执行最多 20 个现有工具。每个子操作仍独立执行原工具的参数校验、Root 权限检查、超时和审计，不会获得额外权限。未提供 `depends_on` 时，顺序与并行模式保持原有行为。
+`wb_batch` 在一次 MCP 请求中执行最多 20 个执行步骤。普通操作与显式补偿定义共同占用该上限。每个子操作仍独立执行原工具的参数校验、Root 权限检查、超时和审计，不会获得额外权限。未提供 `depends_on` 时，顺序与并行模式保持原有行为。
 
 每个操作可声明同一批次内其他操作 ID：
 
@@ -267,6 +267,69 @@ WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 
 Batch 顶层结果增加 `has_references` 和 `references_resolved`。实际包含引用的操作会返回 `references_declared` 与 `references_resolved`；阻塞或全局跳过的节点不会解析引用，因此后者为 0。统一任务摘要也保留这些 Batch 引用统计。
 
+### 失败策略与显式补偿
+
+每个操作可以设置 `on_failure`：
+
+- `inherit`：默认值；沿用顶层 `stop_on_error`，true 等价于 `stop`，false 等价于 `continue`；
+- `continue`：当前操作失败后，无依赖关系且尚未执行的其他分支可以继续；
+- `stop`：当前操作失败后，停止尚未执行的无关节点；其依赖下游仍按正常规则变为 `blocked`；
+- `compensate`：当前操作失败后执行显式 `compensation`，仅支持顺序模式。
+
+示例：部署后的验证失败时把已生成文件移动到回滚位置，然后继续其他独立检查：
+
+```json
+{
+  "id": "verify",
+  "tool": "wb_read_file",
+  "depends_on": ["deploy"],
+  "arguments": {
+    "root": "test-workspace",
+    "path": "health.ok"
+  },
+  "on_failure": "compensate",
+  "compensation": {
+    "tool": "wb_move_path",
+    "arguments": {
+      "root": "test-workspace",
+      "source": {
+        "$ref": "deploy",
+        "path": ["result", "path"]
+      },
+      "destination": "rollback/deployed.bin"
+    },
+    "after": "continue"
+  }
+}
+```
+
+`compensation` 只允许：
+
+- `tool`：必须属于 Batch 原有允许工具，且必须同步完成；异步 `wb_start_job` 禁止作为补偿；
+- `arguments`：普通工具参数，可使用前序结果引用，但引用源仍必须直接列在父操作的 `depends_on` 中；
+- `after`：`continue` 或 `stop`，默认 `stop`。
+
+补偿只有在主操作实际失败后才会运行。主操作成功、被阻塞或被跳过时，不会预先执行或安排补偿。补偿成功后按照 `after` 决定是否继续；补偿失败时，无论 `after` 设置为何都会停止尚未执行的无关节点。
+
+原操作即使补偿成功也仍保持 `status=failed`，并额外返回：
+
+```json
+{
+  "failure_policy": "compensate",
+  "compensated": true,
+  "compensation": {
+    "id": "verify.compensation",
+    "tool": "wb_move_path",
+    "status": "succeeded",
+    "after": "continue"
+  }
+}
+```
+
+Batch 顶层用 `has_failure_policies`、`has_compensations` 和实际触发时的 `compensations.attempted/succeeded/failed` 汇总补偿情况。主 `counts` 仍只统计普通操作，保持向后兼容；统一任务摘要会保留补偿统计。
+
+补偿是尽力而为的独立工具调用，不是跨步骤事务，也不会自动推导逆操作。它仍经过原工具全部权限与审计检查。`stop` 或补偿失败只能阻止尚未执行的节点，不能撤销此前拓扑层中已经完成的无关操作。需要真正原子的多文件修改时，应使用 `wb_apply_changes`，而不是依赖 Batch 补偿。
+
 节点只有在所有直接依赖均为 `succeeded` 后才执行。结果状态含义：
 
 - `succeeded`：原工具调用的统一响应 `ok=true`；
@@ -279,7 +342,7 @@ Batch 顶层结果增加 `has_references` 和 `references_resolved`。实际包�
 执行模式：
 
 - `mode=sequential`：按拓扑可执行顺序一次运行一个节点；`stop_on_error=false` 时，无关分支可在其他分支失败后继续；
-- `mode=parallel`：同一拓扑层中已就绪的节点并行执行，下一层等待依赖层完成；仍要求 `stop_on_error=false`，并且所有节点必须属于现有只读并行白名单；
+- `mode=parallel`：同一拓扑层中已就绪的节点并行执行，下一层等待依赖层完成；仍要求 `stop_on_error=false`，所有节点必须属于现有只读并行白名单，并且只允许 `on_failure=inherit/continue`；
 - 无论实际执行顺序如何，最终 `operations` 数组始终保持输入顺序。
 
 禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`，依赖状态元数据在三种模式中均会保留。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。

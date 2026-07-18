@@ -72,3 +72,12 @@
 源节点成功但字段缺失、类型不匹配或大小超限时，目标节点不得调用原工具，而应返回稳定子操作错误 `BATCH_REFERENCE_ERROR`；其下游按依赖规则阻塞。预检错误仍使用顶层 `INVALID_PARAMS`。引用解析后的参数必须重新进入原工具分发路径，不能绕过 Schema、Root、权限、路径、超时或审计。
 
 Batch 顶层公开 `has_references` 和 `references_resolved`；操作级公开 `references_declared` 和 `references_resolved`，但不得在这些元数据中回显解析值或完整参数。
+## Batch 失败策略与补偿契约
+
+`operations[].on_failure` 只允许 `inherit`、`continue`、`stop` 或 `compensate`。`inherit` 必须严格保持旧版顶层 `stop_on_error` 语义；显式 continue/stop 可以覆盖顶层默认。并行模式只允许 inherit/continue，因为同一拓扑层节点可能已经并发启动，服务端不得声称能够撤销或阻止它们。
+
+`on_failure=compensate` 必须提供唯一的嵌套 `compensation` 对象，字段只允许 `tool`、`arguments` 和 `after`。补偿仅在父操作实际失败后执行；父操作成功、blocked 或 skipped 时不得执行。补偿工具必须来自 Batch 允许工具集合并同步完成，`wb_start_job` 不得作为补偿。补偿参数引用沿用 D-024，且引用源必须属于父操作的直接依赖。
+
+补偿调用必须继续经过原工具统一分发、Schema、Root、路径、权限、超时和审计链。补偿成功不得把父操作状态改为 succeeded；父操作保持 failed，并返回 `compensated=true` 与嵌套补偿结果。补偿失败必须强制停止后续尚未执行的无关节点。补偿成功时，`after=continue|stop` 决定后续行为，默认 stop。
+
+普通操作和静态补偿定义共同受 20 个执行步骤上限约束。顶层主 `counts` 不计补偿，以保持兼容；实际触发的补偿另用 `compensations.attempted/succeeded/failed` 汇总。补偿是非事务、尽力而为的显式动作，不能自动推导逆操作，也不能撤销此前已经完成的无关拓扑层。

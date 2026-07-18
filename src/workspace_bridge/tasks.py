@@ -478,6 +478,9 @@ class TaskManager:
                 "has_dependencies",
                 "has_references",
                 "references_resolved",
+                "has_failure_policies",
+                "has_compensations",
+                "compensations",
                 "duration_ms",
                 "truncated",
             )

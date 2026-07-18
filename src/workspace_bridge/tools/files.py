@@ -11,6 +11,7 @@ from typing import Optional
 
 from ..audit import AuditLogger
 from ..config import Config
+from ..filenames import safe_filename_component
 from ..security.guards import PathGuard, get_file_info, sha256_file
 
 
@@ -353,7 +354,7 @@ class FileTools:
             old_hash = sha256_file(real)
             snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
             os.makedirs(snapshot_dir, exist_ok=True)
-            snapshot_path = os.path.join(snapshot_dir, f"{request_id}_{int(time.time())}_{os.path.basename(path)}")
+            snapshot_path = os.path.join(snapshot_dir, f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(path)}")
             shutil.copy2(real, snapshot_path)
 
         # Atomic write: write to temp file then rename
@@ -416,7 +417,7 @@ class FileTools:
             snapshot_dir = os.path.join(self.config.state.trash_dir, "snapshots")
             os.makedirs(snapshot_dir, exist_ok=True)
             snapshot_path = os.path.join(
-                snapshot_dir, f"{request_id}_{int(time.time())}_{os.path.basename(path)}"
+                snapshot_dir, f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(path)}"
             )
             shutil.copy2(real, snapshot_path)
 
@@ -495,7 +496,7 @@ class FileTools:
         if self.config.policy.trash_instead_of_delete:
             trash_dir = self.config.state.trash_dir
             os.makedirs(trash_dir, exist_ok=True)
-            trash_name = f"{request_id}_{int(time.time())}_{os.path.basename(real)}"
+            trash_name = f"{safe_filename_component(request_id)}_{int(time.time())}_{os.path.basename(real)}"
             trash_path = os.path.join(trash_dir, trash_name)
             shutil.move(real, trash_path)
             self.audit.log_deleted_item(request_id, real, trash_path, root, path)

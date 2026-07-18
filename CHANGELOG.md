@@ -9,6 +9,8 @@ All notable changes to WorkspaceBridge are documented here.
 - `wb_batch` server-side sequential and read-only parallel execution with per-operation validation, audit records, output limits, and nested-batch rejection.
 - Optional `wb_batch.operations[].depends_on` with forward references, cycle validation, topological scheduling, `blocked` dependency propagation, and backward-compatible `skipped` stop-on-error behavior.
 - Bounded nested Batch argument references using explicit `$ref` dependency IDs, `result`-rooted field paths, optional `take`/`select`/literal `default`, stable `BATCH_REFERENCE_ERROR`, and per-reference/aggregate size limits.
+- Per-operation Batch `on_failure` policies with backward-compatible inheritance, explicit synchronous compensation calls, compensation result accounting, and deterministic stop/continue behavior.
+- Cross-platform request-derived filenames for nested Batch/workflow snapshots, trash entries, and default artifacts, preventing invalid Windows `:` path components.
 - `wb_read_files` for bounded multi-file reads with ordered partial-failure results.
 - `wb_read_file_range` for 1-based inclusive UTF-8 line-range reads with continuation metadata.
 - Compact `full`, `summary`, `tail`, and `errors` output modes for process, Shell, text search, project inspection, and Git diff tools.

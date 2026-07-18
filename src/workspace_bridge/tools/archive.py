@@ -9,6 +9,7 @@ from typing import Optional
 
 from ..audit import AuditLogger
 from ..config import Config
+from ..filenames import safe_filename_component
 from ..security.guards import PathGuard, sha256_file
 
 
@@ -55,7 +56,7 @@ class ArchiveTools:
         os.makedirs(artifact_dir, exist_ok=True)
 
         if not archive_name:
-            archive_name = f"{request_id}.{format.replace('.', '_')}"
+            archive_name = f"{safe_filename_component(request_id)}.{format.replace('.', '_')}"
         archive_path = os.path.join(artifact_dir, archive_name)
 
         if format == "zip":

@@ -29,7 +29,8 @@ WorkspaceBridge MCP server
 - `tools/process.py`：显式进程和 Shell 执行、超时、Windows 进程树清理。
 - `jobs.py`：后台 Job 状态与日志持久化。
 - `tasks.py`：统一任务状态、持久化、Job 适配、等待、筛选和受支持取消。
-- `batch.py`：服务端顺序/只读并行批处理，负责受限依赖图校验、拓扑层调度、失败阻塞传播和输出压缩。
+- `batch.py`：服务端顺序/只读并行批处理，负责受限依赖图校验、拓扑层调度、前序结果解析、节点级失败策略、同步补偿和输出压缩。
+- `filenames.py`：把嵌套请求 ID 转换为有界、跨平台安全且带哈希防碰撞的文件名片段。
 - `batch_references.py`：Batch 参数中的受限前序结果字段引用、字面量默认值、列表截取/字段选择以及大小和深度限制。
 - `workflows.py`：固定内置项目工作流。
 - `transactions.py`：多文件预检、事务写入和失败回滚。
@@ -48,6 +49,8 @@ WorkspaceBridge MCP server
 `BatchExecutor` 在执行前完成全部节点 ID、工具白名单、`depends_on` 引用和循环依赖校验。顺序模式一次执行一个就绪节点；并行模式只并发同一拓扑层中的只读节点。依赖失败不会调用下游工具，而是生成带直接阻塞来源的 `blocked` 结果。
 
 `BatchReferenceResolver` 在图校验后递归预检每个操作参数中的 `$ref` 描述符。引用源必须是直接依赖，路径只能从源统一响应的 `result` 开始。节点就绪后、原工具分发前才解析引用，并把深拷贝后的普通 JSON 值传入原工具；解析错误被包装成子操作级 `BATCH_REFERENCE_ERROR`，不会跳过目标工具原有权限边界。
+
+失败处理在顺序节点返回后立即执行。`inherit` 根据顶层 `stop_on_error` 解析为 stop/continue；显式 `compensate` 在同一请求线程中调用一个经过完整分发链的同步工具，并把结果嵌套回原失败节点。补偿定义与普通操作共同占用 20 个执行步骤上限。补偿失败强制停止后续未执行节点；成功后由 `after` 决定继续或停止。并行模式不接受 stop/compensate，以避免对同层已经启动的节点产生虚假取消承诺。
 
 同步工具开始时写入 `running`，返回后根据工具语义归一化为统一状态；后台 Job 开始时写入 `queued`，并通过 `source_id=job_id` 与 `JobManager` 双向关联。任务记录使用独立 JSON 原子替换持久化，服务启动时加载历史并与现有 Job 状态对账。
 
