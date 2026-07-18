@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 32 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 33 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -32,6 +32,38 @@ WorkspaceBridge 当前公开 32 个 `wb_*` 工具。
 ```
 
 顺序模式支持失败后停止；并行模式要求 `stop_on_error=false`，首版只允许无副作用的只读工具。禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。
+
+## 内置工作流
+
+- `wb_run_workflow`
+
+`wb_run_workflow` 只执行 WorkspaceBridge 内置模板，不接受任意命令、表达式或仓库自定义工作流。当前支持：
+
+- `project-preflight`：聚合顶层目录、项目语言、构建文件、README/CLAUDE.md/AGENTS.md 元数据、Git 状态和最近提交；
+- `verify-changes`：执行固定的 Git whitespace 检查，并在检测到 Python 项目时执行 Ruff 和 pytest；
+- `git-preflight`：分类已暂存、未暂存、未跟踪和冲突文件，统计 staged/unstaged Diff，并检查 whitespace、敏感文件名和常见运行产物。
+
+```json
+{
+  "workflow": "verify-changes",
+  "root": "test-workspace",
+  "path": "",
+  "return_mode": "errors",
+  "timeout_sec": 300,
+  "run_ruff": true,
+  "run_pytest": true,
+  "include_doctor": false
+}
+```
+
+三个工作流均支持 `full`、`summary`、`tail` 和 `errors`。`verify-changes` 的 `timeout_sec` 是每个固定验证命令的超时；`include_doctor=true` 时只识别内置固定路径 `scripts/windows/doctor.cmd` 或 `scripts/doctor.sh`，不会搜索或执行其他脚本。
+
+工作流中的子步骤继续调用原有工具，因此 Root 权限、进程权限、超时和审计仍然生效。`verify-changes` 需要目标 Root 允许进程执行；所有工作流只检查和验证，不会自动修改文件、暂存、commit 或 push。`wb_run_workflow` 不允许嵌入 `wb_batch`。
+
+`git-preflight` 同时返回两个判定：
+
+- `safe_to_commit_staged`：已有暂存文件，且暂存内容没有冲突、whitespace 错误、敏感路径或运行产物；
+- `ready_for_commit`：在上述条件之外，工作区还不存在未暂存和未跟踪文件。
 
 ## 文件操作
 

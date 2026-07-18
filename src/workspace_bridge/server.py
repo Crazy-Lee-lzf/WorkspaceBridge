@@ -32,6 +32,7 @@ from .tools.files import FileTools
 from .tools.git_tools import GitTools
 from .tools.process import ProcessTools
 from .tools.search import SearchTools
+from .workflows import WorkflowRunner
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ TOOL_DEFINITIONS = [
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
     {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
     {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_run_workflow", "description": "Run one fixed built-in project workflow without accepting arbitrary workflow definitions.", "inputSchema": {"type": "object", "properties": {"workflow": {"type": "string", "enum": ["project-preflight", "verify-changes", "git-preflight"]}, "root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 300}, "run_ruff": {"type": "boolean", "default": True}, "run_pytest": {"type": "boolean", "default": True}, "include_doctor": {"type": "boolean", "default": False}}, "required": ["workflow"]}},
     {"name": "wb_batch", "description": "Execute multiple existing WorkspaceBridge tools in one request without bypassing validation or audit.", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sequential", "parallel"], "default": "sequential"}, "stop_on_error": {"type": "boolean", "default": True}, "return_mode": {"type": "string", "enum": ["summary", "errors", "full"], "default": "summary"}, "operations": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object", "default": {}}}, "required": ["id", "tool"]}}}, "required": ["operations"]}},
 
     {"name": "wb_list_directory", "description": "List directory entries inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_entries": {"type": "integer"}}}},
@@ -97,9 +99,10 @@ class WorkspaceBridgeServer:
             max_stderr=config.execution.max_stderr_chars,
             kill_tree=config.execution.kill_process_tree_on_timeout,
         )
+        self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
-            allowed_tools=set(TOOL_NAMES) - {"wb_batch", "wb_wait_job"},
+            allowed_tools=set(TOOL_NAMES) - {"wb_batch", "wb_wait_job", "wb_run_workflow"},
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
         )
@@ -147,6 +150,8 @@ class WorkspaceBridgeServer:
                 result = self._list_ports()
             elif tool_name == "wb_batch":
                 result = self.batch_executor.execute(request_id, params)
+            elif tool_name == "wb_run_workflow":
+                result = self.workflow_runner.run(request_id, params)
             elif tool_name == "wb_list_directory":
                 result = self.file_tools.list_directory(request_id, root, params.get("path", ""), params.get("max_entries"))
             elif tool_name == "wb_read_file":
@@ -256,6 +261,7 @@ class WorkspaceBridgeServer:
             "remote_workers": False,
             "agent_execution": False,
             "public_file_transfer": False,
+            "workflows": list(WorkflowRunner.WORKFLOW_NAMES),
             "compact_output": {
                 "return_modes": list(RETURN_MODES),
                 "default": "full",
@@ -265,6 +271,7 @@ class WorkspaceBridgeServer:
                     "wb_search_text",
                     "wb_inspect_project",
                     "wb_git_diff",
+                    "wb_run_workflow",
                 ],
             },
             "tools": TOOL_NAMES,
@@ -396,7 +403,7 @@ def create_server(config: Config) -> Server:
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
-        if name == "wb_wait_job":
+        if name in {"wb_wait_job", "wb_run_workflow"}:
             result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
         else:
             result = bridge.dispatch(request_id, name, arguments or {})

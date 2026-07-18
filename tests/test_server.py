@@ -20,8 +20,14 @@ def test_capabilities_are_local_only(config) -> None:
             "wb_search_text",
             "wb_inspect_project",
             "wb_git_diff",
+            "wb_run_workflow",
         ],
     }
+    assert result["workflows"] == [
+        "project-preflight",
+        "verify-changes",
+        "git-preflight",
+    ]
     assert all(name.startswith("wb_") for name in result["tools"])
     assert not any("agent" in name or "worker" in name for name in TOOL_NAMES)
 
@@ -147,3 +153,24 @@ def test_wait_job_is_exposed_dispatched_and_excluded_from_batch(config) -> None:
     assert batched["ok"] is False
     assert "unknown batch tool" in batched["errors"][0]["message"]
     assert server._capabilities()["limits"]["max_wait_job_sec"] == config.execution.max_timeout_sec
+
+
+def test_workflow_is_exposed_and_excluded_from_batch(config) -> None:
+    server = WorkspaceBridgeServer(config)
+    batched = server.dispatch(
+        "req_batch_workflow",
+        "wb_batch",
+        {
+            "operations": [
+                {
+                    "id": "workflow",
+                    "tool": "wb_run_workflow",
+                    "arguments": {"workflow": "project-preflight"},
+                }
+            ]
+        },
+    )
+
+    assert "wb_run_workflow" in TOOL_NAMES
+    assert batched["ok"] is False
+    assert "unknown batch tool" in batched["errors"][0]["message"]
