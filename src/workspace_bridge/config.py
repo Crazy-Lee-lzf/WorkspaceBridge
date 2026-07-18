@@ -62,6 +62,16 @@ class PolicyConfig(BaseModel):
     shell_enabled: bool = True
 
 
+class RetentionConfig(BaseModel):
+    enabled: bool = True
+    results_days: int = Field(default=14, ge=1)
+    jobs_days: int = Field(default=14, ge=1)
+    snapshots_days: int = Field(default=30, ge=1)
+    trash_days: int = Field(default=30, ge=1)
+    logs_days: int = Field(default=14, ge=1)
+    max_cleanup_items: int = Field(default=1000, ge=1, le=10000)
+
+
 class GitConfig(BaseModel):
     enabled: bool = True
     allow_commit: bool = False
@@ -75,6 +85,7 @@ class Config(BaseModel):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     roots: list[RootConfig] = Field(default_factory=list)
 

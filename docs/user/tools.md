@@ -1,11 +1,13 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 37 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 39 个 `wb_*` 工具。
 
 ## 系统检查
 
 - `wb_get_capabilities`
 - `wb_get_system_info`
+- `wb_get_storage_status`
+- `wb_cleanup_storage`
 - `wb_read_result`
 - `wb_read_result_range`
 - `wb_get_disk_usage`
@@ -63,6 +65,40 @@ WorkspaceBridge 当前公开 37 个 `wb_*` 工具。
 ```
 
 `source_truncated=true` 表示原工具在采集阶段已经达到自己的结果上限，例如搜索达到 `max_results`；`storage_truncated=true` 表示服务端结果条目超过 `max_result_mb`，存储副本也被截断。两种情况都会显式返回，不能把引用误认为绝对完整的原始数据。结果读取器是只读工具，可以放入顺序或并行 `wb_batch`。首版不自动清理历史引用，运行维护阶段应结合磁盘使用情况清理 `result_dir`；后续会增加正式保留策略。
+
+## 状态存储与保留策略
+
+- `wb_get_storage_status`
+- `wb_cleanup_storage`
+
+`wb_get_storage_status` 只读扫描 WorkspaceBridge 自己管理的状态目录，按分类返回条目数、总字节数、当前保留策略下的候选数量、候选字节数、受保护数量以及最早/最新时间。当前分类为：
+
+- `results`：由大型进程输出、搜索、Git Diff 和后台任务日志生成的 `result_ref`；
+- `jobs`：后台任务 JSON 状态和对应 stdout/stderr 目录；
+- `snapshots`：写文件或补丁前生成的快照；
+- `trash`：`wb_delete_path` 产生的可恢复回收站条目；
+- `logs`：状态日志目录中的旧日志和旧日志目录。
+
+`wb_cleanup_storage` 默认 `dry_run=true`，因此不带参数调用只会返回计划，不会删除任何内容。正式执行必须显式设置 `dry_run=false`。调用方可通过 `categories` 选择一个或多个固定分类，并使用 `max_items` 限制单次最多处理多少条；该值不能超过配置的 `retention.max_cleanup_items`。
+
+```json
+{
+  "categories": ["jobs", "results", "snapshots", "trash", "logs"],
+  "dry_run": true,
+  "max_items": 200
+}
+```
+
+安全边界：
+
+- `queued` 或 `running` 的后台任务始终受保护；
+- 当前活动日志 `workspace-bridge.log` 始终受保护；
+- 仍被保留后台任务引用的 `result_ref` 不会删除；
+- 若同一次调用同时清理旧 Job 与旧结果，只有计划删除的 Job 不再保护其结果；Job 清理失败时，对应结果会继续保留；
+- 删除快照后会将审计数据库中的 `snapshot_path` 置空；删除回收站条目后会移除对应的恢复记录；
+- `retention.enabled=false` 时，即使显式设置 `dry_run=false`，工具也只返回 `status=disabled`，不会删除任何内容。
+
+清理按 `jobs → results → snapshots → trash → logs` 顺序执行，但不是跨分类事务。个别条目删除失败时会返回 `status=partial` 和失败列表，已成功删除的其他条目不会自动恢复。`wb_cleanup_storage` 不允许嵌入 `wb_batch`；只读的 `wb_get_storage_status` 可用于顺序或并行 Batch。
 
 ## 批处理
 

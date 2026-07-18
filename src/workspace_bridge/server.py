@@ -29,6 +29,7 @@ from .project_context import ProjectContextTools
 from .results import ResultStore
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
+from .storage import STORAGE_CATEGORIES, StorageManager
 from .tools.archive import ArchiveTools
 from .tools.files import FileTools
 from .tools.git_tools import GitTools
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_get_storage_status", "description": "Inspect service-owned state storage and retention candidates without deleting anything.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
     {"name": "wb_read_result", "description": "Read a result manifest or a bounded character slice from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "offset_chars": {"type": "integer", "minimum": 0, "default": 0}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref"]}},
     {"name": "wb_read_result_range", "description": "Read a 1-based inclusive line range from one stored result entry.", "inputSchema": {"type": "object", "properties": {"result_ref": {"type": "string"}, "entry": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1, "default": 1}, "end_line": {"type": "integer", "minimum": 1}, "max_chars": {"type": "integer", "minimum": 1, "default": 10000}}, "required": ["result_ref", "entry"]}},
     {"name": "wb_get_disk_usage", "description": "Get disk usage for a path inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": "."}}}},
@@ -109,11 +112,13 @@ class WorkspaceBridgeServer:
             max_stderr=config.execution.max_stderr_chars,
             kill_tree=config.execution.kill_process_tree_on_timeout,
         )
+        self.storage_manager = StorageManager(config, self.audit, self.job_manager)
         self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
             allowed_tools=set(TOOL_NAMES) - {
-                "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes"
+                "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes",
+                "wb_cleanup_storage",
             },
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
@@ -154,6 +159,15 @@ class WorkspaceBridgeServer:
                 result = self._capabilities()
             elif tool_name == "wb_get_system_info":
                 result = self._system_info()
+            elif tool_name == "wb_get_storage_status":
+                result = self.storage_manager.get_status(request_id)
+            elif tool_name == "wb_cleanup_storage":
+                result = self.storage_manager.cleanup(
+                    request_id,
+                    params.get("categories"),
+                    params.get("dry_run", True),
+                    params.get("max_items"),
+                )
             elif tool_name == "wb_read_result":
                 result = self.result_store.read_result(
                     request_id, params["result_ref"], params.get("entry"),
@@ -320,6 +334,14 @@ class WorkspaceBridgeServer:
                 ],
             },
             "tools": TOOL_NAMES,
+            "storage_retention": {
+                "enabled": self.config.retention.enabled,
+                "categories": list(STORAGE_CATEGORIES),
+                "days": {
+                    category: getattr(self.config.retention, f"{category}_days")
+                    for category in STORAGE_CATEGORIES
+                },
+            },
             "limits": {
                 "max_read_file_mb": self.config.limits.max_read_file_mb,
                 "max_write_file_mb": self.config.limits.max_write_file_mb,
@@ -334,6 +356,7 @@ class WorkspaceBridgeServer:
                 "max_read_files": FileTools.MAX_MULTI_READ_FILES,
                 "max_apply_changes": FileTransactionTools.MAX_CHANGES,
                 "max_transaction_mb": FileTransactionTools.MAX_TOTAL_MB,
+                "max_cleanup_items": self.config.retention.max_cleanup_items,
                 "snapshot_before_write": self.config.policy.snapshot_before_write,
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
@@ -504,7 +527,8 @@ def create_server(config: Config) -> Server:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         if name in {
             "wb_wait_job", "wb_run_workflow", "wb_project_context", "wb_apply_changes",
-            "wb_read_result", "wb_read_result_range"
+            "wb_read_result", "wb_read_result_range", "wb_get_storage_status",
+            "wb_cleanup_storage"
         }:
             result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
         else:

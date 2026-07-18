@@ -47,6 +47,15 @@ snapshot_before_write = true
 trash_instead_of_delete = true
 shell_enabled = true
 
+[retention]
+enabled = true
+results_days = 14
+jobs_days = 14
+snapshots_days = 30
+trash_days = 30
+logs_days = 14
+max_cleanup_items = 1000
+
 [git]
 enabled = true
 allow_commit = false

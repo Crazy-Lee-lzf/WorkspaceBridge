@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from workspace_bridge.config import Config, ExecutionConfig, RootConfig, StateConfig
+from workspace_bridge.config import (
+    Config,
+    ExecutionConfig,
+    RetentionConfig,
+    RootConfig,
+    StateConfig,
+)
 
 
 @pytest.fixture
@@ -28,5 +34,13 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             pid_file=str(data / "workspace-bridge.pid"),
         ),
         execution=ExecutionConfig(default_shell="cmd.exe"),
+        retention=RetentionConfig(
+            results_days=1,
+            jobs_days=1,
+            snapshots_days=1,
+            trash_days=1,
+            logs_days=1,
+            max_cleanup_items=100,
+        ),
         roots=[RootConfig(name="workspace", path=str(workspace_dir))],
     )

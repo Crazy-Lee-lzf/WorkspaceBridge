@@ -14,6 +14,7 @@ All notable changes to WorkspaceBridge are documented here.
 - `wb_run_workflow` with fixed `project-preflight`, `verify-changes`, and `git-preflight` templates.
 - `wb_project_context` for bounded live project snapshots with Git state, languages, build systems, instruction documents, structure, recent files, and a deterministic context version.
 - `wb_apply_changes` for preflighted multi-file write/patch transactions with dry-run, SHA-256 conflict checks, snapshots, and rollback on failure.
+- `wb_get_storage_status` and dry-run-first `wb_cleanup_storage` for retention-aware management of results, jobs, snapshots, recoverable trash, and old logs.
 - Persistent `result_ref` storage plus `wb_read_result` and `wb_read_result_range` for on-demand access to omitted process output, background-job logs, search matches, and Git diffs.
 - Process-identity-aware lifecycle management, dynamic readiness checks, and `health.cmd` with a PowerShell fallback wrapper.
 - A repeatable local MCP benchmark for direct calls, sequential batches, and parallel batches.

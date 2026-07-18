@@ -145,6 +145,30 @@ shell_enabled = true
 
 建议保留前两项。关闭 `shell_enabled` 后，显式进程工具仍可按配置工作，但 Shell 字符串命令会被禁止。
 
+## Retention
+
+```toml
+[retention]
+enabled = true
+results_days = 14
+jobs_days = 14
+snapshots_days = 30
+trash_days = 30
+logs_days = 14
+max_cleanup_items = 1000
+```
+
+保留策略只在显式调用 `wb_cleanup_storage` 时执行，不会在服务启动、写文件或创建结果时自动删除状态。`wb_get_storage_status` 会使用相同配置计算当前候选项。
+
+- `results_days`：大型结果引用的最短保留天数；
+- `jobs_days`：已结束后台任务状态和日志的最短保留天数；
+- `snapshots_days`：写前快照的最短保留天数；
+- `trash_days`：可恢复删除条目的最短保留天数；
+- `logs_days`：非活动日志的最短保留天数；
+- `max_cleanup_items`：单次清理允许选择的最大条目数，范围 1～10000。
+
+所有天数配置最小为 1。`enabled=false` 会禁用实际删除，但状态查询仍然可用。活动 Job、当前活动日志和仍被保留 Job 引用的结果不受时间配置影响，始终自动保护。
+
 ## Git
 
 ```toml

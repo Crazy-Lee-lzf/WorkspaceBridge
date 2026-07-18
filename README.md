@@ -22,6 +22,7 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 - 内置 `project-preflight`、`verify-changes` 和 `git-preflight` 工作流，将常用项目检查压缩为单次 MCP 调用
 - `wb_project_context` 实时聚合 Git、语言、构建系统、说明文档、目录结构和最近文件，并返回可比较的上下文版本
 - `wb_apply_changes` 对多文件写入和补丁进行统一预检、SHA-256 冲突检查、dry-run、快照与失败回滚
+- 服务状态存储可查看占用并按固定保留策略预览或清理结果引用、后台任务、快照、回收站和旧日志
 - 大型进程输出、后台任务日志、文本搜索和 Git Diff 可返回 `result_ref`，再按字符或行范围读取完整存储结果
 - 可选的只读 Git 状态、差异和历史检查
 - ZIP、TAR、TAR.GZ 创建与安全解压

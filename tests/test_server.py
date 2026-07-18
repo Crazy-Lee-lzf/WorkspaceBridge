@@ -390,3 +390,51 @@ def test_job_log_and_wait_summary_create_result_references(config) -> None:
     )
     assert chunk["ok"] is True
     assert chunk["result"]["content"].startswith("job-result-")
+
+
+def test_storage_tools_are_exposed_dispatched_and_cleanup_is_excluded_from_batch(config) -> None:
+    server = WorkspaceBridgeServer(config)
+
+    status = server.dispatch("req_storage_status", "wb_get_storage_status", {})
+    preview = server.dispatch(
+        "req_storage_preview",
+        "wb_cleanup_storage",
+        {"categories": ["results"], "dry_run": True},
+    )
+    batched = server.dispatch(
+        "req_storage_batch",
+        "wb_batch",
+        {
+            "operations": [
+                {"id": "cleanup", "tool": "wb_cleanup_storage", "arguments": {}}
+            ]
+        },
+    )
+    parallel_status = server.dispatch(
+        "req_storage_parallel",
+        "wb_batch",
+        {
+            "mode": "parallel",
+            "stop_on_error": False,
+            "operations": [
+                {
+                    "id": "storage",
+                    "tool": "wb_get_storage_status",
+                    "arguments": {},
+                }
+            ],
+        },
+    )
+
+    assert status["ok"] is True
+    assert preview["ok"] is True
+    assert preview["result"]["status"] == "previewed"
+    assert batched["ok"] is False
+    assert "unknown batch tool" in batched["errors"][0]["message"]
+    assert parallel_status["ok"] is True
+    assert parallel_status["result"]["counts"]["succeeded"] == 1
+    assert "wb_get_storage_status" in TOOL_NAMES
+    assert "wb_cleanup_storage" in TOOL_NAMES
+    capabilities = server._capabilities()
+    assert capabilities["limits"]["max_cleanup_items"] == 100
+    assert capabilities["storage_retention"]["days"]["results"] == 1

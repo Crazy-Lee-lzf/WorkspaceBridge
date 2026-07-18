@@ -358,6 +358,23 @@ class JobManager:
             self._condition.notify_all()
         return True
 
+    def storage_records(self) -> dict[str, dict]:
+        """Return copies of persisted in-memory job records for storage management."""
+        with self._lock:
+            return {job_id: dict(job) for job_id, job in self._jobs.items()}
+
+    def forget_job(self, job_id: str) -> bool:
+        """Forget a terminal job after its persisted files have been removed."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return True
+            if job.get("status") in _ACTIVE_STATUSES:
+                return False
+            self._jobs.pop(job_id, None)
+            self._processes.pop(job_id, None)
+            return True
+
     def list_jobs(self) -> list[dict]:
         return [
             {

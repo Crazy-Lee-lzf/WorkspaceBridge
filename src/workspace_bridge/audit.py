@@ -177,6 +177,28 @@ class AuditLogger:
                 ),
             )
 
+    def remove_snapshot_records(self, snapshot_paths: list[str]) -> int:
+        if not snapshot_paths:
+            return 0
+        placeholders = ",".join("?" for _ in snapshot_paths)
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                f"UPDATE file_changes SET snapshot_path = NULL WHERE snapshot_path IN ({placeholders})",
+                snapshot_paths,
+            )
+            return int(cursor.rowcount or 0)
+
+    def remove_deleted_records(self, trash_paths: list[str]) -> int:
+        if not trash_paths:
+            return 0
+        placeholders = ",".join("?" for _ in trash_paths)
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                f"DELETE FROM deleted_items WHERE trash_path IN ({placeholders})",
+                trash_paths,
+            )
+            return int(cursor.rowcount or 0)
+
     def find_latest_deleted(self, original_path: str) -> tuple[str, str, str] | None:
         with self._lock, self._connect() as connection:
             row = connection.execute(
