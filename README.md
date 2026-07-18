@@ -11,6 +11,7 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 ## 功能
 
 - 显式配置工作区 Root，并阻止路径越界
+- `wb_get_tool_help` 提供类似 `help` 的工具目录、参数说明、调用模板和单工具 JSON Schema 查询；MCP 客户端仍通过 `tools/list` 自动发现工具
 - 原子文件写入、SHA-256 冲突检测、写前快照和可恢复删除
 - 纯 Python unified diff 应用，不依赖外部 `patch.exe`
 - 跨平台文件发现与文本搜索，可选使用 ripgrep 加速

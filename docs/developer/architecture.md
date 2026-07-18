@@ -30,6 +30,7 @@ WorkspaceBridge MCP server
 - `jobs.py`：后台 Job 状态与日志持久化。
 - `tasks.py`：统一任务状态、持久化、Job 适配、等待、筛选和受支持取消。
 - `batch.py`：服务端顺序/只读并行批处理，负责受限依赖图校验、拓扑层调度、前序结果解析、节点级失败策略、同步补偿和输出压缩。
+- `tool_help.py`：从公开 `TOOL_DEFINITIONS` 生成有界工具目录、参数摘要、调用模板和精确 JSON Schema 帮助，不维护第二份工具定义。
 - `filenames.py`：把嵌套请求 ID 转换为有界、跨平台安全且带哈希防碰撞的文件名片段。
 - `batch_references.py`：Batch 参数中的受限前序结果字段引用、字面量默认值、列表截取/字段选择以及大小和深度限制。
 - `workflows.py`：固定内置项目工作流。

@@ -13,6 +13,7 @@ The Chinese README is the default project overview. This English version is prov
 ## Features
 
 - Explicit workspace roots with path-escape protection
+- `wb_get_tool_help` for help-style tool catalogs, parameter summaries, call templates, and exact JSON Schema lookup, while MCP clients continue to discover tools automatically through `tools/list`
 - Atomic file writes, SHA-256 conflict checks, snapshots, and recoverable deletion
 - Pure-Python unified diff application without external `patch.exe`
 - Cross-platform file discovery and text search with optional ripgrep acceleration

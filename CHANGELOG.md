@@ -6,6 +6,7 @@ All notable changes to WorkspaceBridge are documented here.
 
 ### Added
 
+- `wb_get_tool_help` for bounded public-tool discovery, search, parameter summaries, call templates, and exact JSON Schema lookup; MCP `tools/list` remains the automatic discovery mechanism.
 - `wb_batch` server-side sequential and read-only parallel execution with per-operation validation, audit records, output limits, and nested-batch rejection.
 - Optional `wb_batch.operations[].depends_on` with forward references, cycle validation, topological scheduling, `blocked` dependency propagation, and backward-compatible `skipped` stop-on-error behavior.
 - Bounded nested Batch argument references using explicit `$ref` dependency IDs, `result`-rooted field paths, optional `take`/`select`/literal `default`, stable `BATCH_REFERENCE_ERROR`, and per-reference/aggregate size limits.

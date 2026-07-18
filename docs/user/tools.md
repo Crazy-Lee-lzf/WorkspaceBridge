@@ -1,6 +1,50 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 44 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 45 个 `wb_*` 工具。
+
+## 工具帮助与自动发现
+
+- `wb_get_capabilities`
+- `wb_get_tool_help`
+
+MCP 客户端连接 WorkspaceBridge 时，会通过协议方法 `tools/list` 自动获得全部公开工具的名称、说明和输入 JSON Schema。因此 ChatGPT 等正常 MCP 客户端不需要先手动调用 Help 才能使用工具。
+
+`wb_get_capabilities` 用于查看当前 Root、权限开关、工具名称、限制和工作流，不返回每个工具的完整参数结构。需要像命令行 `help` 一样主动查看使用方式时，使用 `wb_get_tool_help`。
+
+列出紧凑工具目录：
+
+```json
+{}
+```
+
+按名称、分类或说明搜索：
+
+```json
+{
+  "query": "process",
+  "limit": 20
+}
+```
+
+查看一个工具的完整帮助：
+
+```json
+{
+  "tool": "wb_run_process"
+}
+```
+
+精确查询返回：
+
+- 工具名称、分类和说明；
+- 必填参数与可选参数；
+- 参数类型、默认值、枚举和上下限；
+- `minimal_arguments`：只包含必填参数的最小调用模板；
+- `default_arguments`：所有声明默认值的参数；
+- `call_template`：必填参数加默认参数的完整调用参考；
+- `input_schema`：MCP 注册使用的原始 JSON Schema。
+
+目录模式不会返回每个工具的完整 Schema，最多返回 100 项；这样可以避免一次 Help 请求重复输出全部大型定义。`tool` 与 `query` 不能同时提供。该工具只读取静态公开定义，不读取文件、不执行命令，也不扩大任何 Root 或工具权限，可放入顺序或并行 `wb_batch`。
 
 ## 系统检查
 

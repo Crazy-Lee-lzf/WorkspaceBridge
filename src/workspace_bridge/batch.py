@@ -27,6 +27,7 @@ class BatchExecutor:
     COMPENSATION_FORBIDDEN_TOOLS = {"wb_start_job"}
     PARALLEL_SAFE_TOOLS = {
         "wb_get_capabilities",
+        "wb_get_tool_help",
         "wb_get_system_info",
         "wb_get_storage_status",
         "wb_list_workflows",

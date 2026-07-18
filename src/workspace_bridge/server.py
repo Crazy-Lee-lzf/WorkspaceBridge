@@ -32,6 +32,7 @@ from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
 from .storage import STORAGE_CATEGORIES, StorageManager
 from .tasks import TASK_STATUSES, TASK_TYPES, TaskManager
+from .tool_help import ToolHelpCatalog
 from .tools.archive import ArchiveTools
 from .tools.files import FileTools
 from .tools.git_tools import GitTools
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 TOOL_DEFINITIONS = [
     {"name": "wb_get_capabilities", "description": "Get WorkspaceBridge capabilities, roots, tools, and limits.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wb_get_tool_help", "description": "List public tools or return detailed usage, parameters, call templates, and JSON Schema for one tool.", "inputSchema": {"type": "object", "properties": {"tool": {"type": "string", "description": "Exact public wb_* tool name for detailed help."}, "query": {"type": "string", "maxLength": 200, "description": "Case-insensitive catalog search across tool name, category, and description."}, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}}},
     {"name": "wb_get_system_info", "description": "Get operating system, CPU, memory, disk, and Python information.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_get_storage_status", "description": "Inspect service-owned state storage and retention candidates without deleting anything.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_cleanup_storage", "description": "Preview or execute fixed-policy cleanup of old WorkspaceBridge state. Dry-run is enabled by default.", "inputSchema": {"type": "object", "properties": {"categories": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "enum": ["jobs", "tasks", "results", "snapshots", "trash", "logs"]}}, "dry_run": {"type": "boolean", "default": True}, "max_items": {"type": "integer", "minimum": 1}}}},
@@ -145,6 +147,7 @@ class WorkspaceBridgeServer:
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
         )
+        self.tool_help = ToolHelpCatalog(TOOL_DEFINITIONS, self.audit)
         self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
         self.configured_workflows = ConfiguredWorkflowManager(
             config,
@@ -211,6 +214,13 @@ class WorkspaceBridgeServer:
 
             if tool_name == "wb_get_capabilities":
                 result = self._capabilities()
+            elif tool_name == "wb_get_tool_help":
+                result = self.tool_help.get_help(
+                    request_id,
+                    params.get("tool"),
+                    params.get("query"),
+                    params.get("limit", 50),
+                )
             elif tool_name == "wb_get_system_info":
                 result = self._system_info()
             elif tool_name == "wb_get_storage_status":
@@ -452,6 +462,12 @@ class WorkspaceBridgeServer:
                 ],
             },
             "tools": TOOL_NAMES,
+            "tool_help": {
+                "tool": "wb_get_tool_help",
+                "mcp_discovery_method": "tools/list",
+                "catalog_search": True,
+                "exact_tool_details": True,
+            },
             "storage_retention": {
                 "enabled": self.config.retention.enabled,
                 "categories": list(STORAGE_CATEGORIES),
