@@ -19,7 +19,7 @@ The Chinese README is the default project overview. This English version is prov
 - Windows-safe process execution, timeouts, and process-tree cleanup
 - Persistent background jobs with captured logs and condition-based waiting without repeated polling
 - A persistent unified task model for foreground processes, Shell, background Jobs, workflows, batches, file transactions, and storage cleanup, with shared query, wait, and supported cancellation semantics
-- Server-side `wb_batch` execution to reduce MCP round trips in multi-step workflows
+- Server-side `wb_batch` execution with bounded `depends_on` graphs, dependency-failure blocking, and read-only topological-layer parallelism
 - Multi-file and line-range reads with bounded aggregate output
 - Compact `full`, `summary`, `tail`, and `errors` modes for process, search, project inspection, and Git diff output
 - Built-in `project-preflight`, `verify-changes`, and `git-preflight` workflows for single-call project checks

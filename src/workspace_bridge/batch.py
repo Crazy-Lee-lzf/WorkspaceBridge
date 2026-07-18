@@ -17,6 +17,7 @@ class BatchExecutor:
     """Execute multiple existing tools without bypassing their validation or audit paths."""
 
     MAX_OPERATIONS = 20
+    MAX_DEPENDENCY_DEPTH = 20
     PARALLEL_SAFE_TOOLS = {
         "wb_get_capabilities",
         "wb_get_system_info",
@@ -63,27 +64,34 @@ class BatchExecutor:
         batch_id = f"batch_{uuid.uuid4().hex[:12]}"
 
         child_request_prefix = f"{request_id}:{batch_id}"
-        if mode == "parallel":
-            raw_results = self._execute_parallel(child_request_prefix, operations)
-        else:
-            raw_results = self._execute_sequential(child_request_prefix, operations, stop_on_error)
+        raw_results = self._execute_graph(
+            child_request_prefix,
+            operations,
+            mode,
+            stop_on_error,
+        )
 
         formatted = [self._format_result(item, return_mode) for item in raw_results]
         succeeded = sum(item["status"] == "succeeded" for item in raw_results)
         failed = sum(item["status"] == "failed" for item in raw_results)
         skipped = sum(item["status"] == "skipped" for item in raw_results)
+        blocked = sum(item["status"] == "blocked" for item in raw_results)
+        counts = {
+            "total": len(raw_results),
+            "succeeded": succeeded,
+            "failed": failed,
+            "skipped": skipped,
+        }
+        if blocked:
+            counts["blocked"] = blocked
         result = {
             "batch_id": batch_id,
             "mode": mode,
             "stop_on_error": stop_on_error,
             "return_mode": return_mode,
+            "has_dependencies": any(operation["depends_on"] for operation in operations),
             "duration_ms": int((time.perf_counter() - started) * 1000),
-            "counts": {
-                "total": len(raw_results),
-                "succeeded": succeeded,
-                "failed": failed,
-                "skipped": skipped,
-            },
+            "counts": counts,
             "operations": formatted,
             "truncated": False,
         }
@@ -118,6 +126,7 @@ class BatchExecutor:
             operation_id = operation.get("id")
             tool = operation.get("tool")
             arguments = operation.get("arguments", {})
+            depends_on = operation.get("depends_on", [])
             if not isinstance(operation_id, str) or not self._ID_PATTERN.fullmatch(operation_id):
                 raise ValueError(f"operations[{index}].id is invalid")
             if operation_id in seen_ids:
@@ -131,8 +140,67 @@ class BatchExecutor:
                 raise ValueError(f"parallel mode only supports read-only tools: {tool}")
             if not isinstance(arguments, dict):
                 raise ValueError(f"operations[{index}].arguments must be an object")
-            validated.append({"id": operation_id, "tool": tool, "arguments": arguments})
+            if not isinstance(depends_on, list):
+                raise ValueError(f"operations[{index}].depends_on must be an array")
+            if not all(
+                isinstance(dependency, str) and self._ID_PATTERN.fullmatch(dependency)
+                for dependency in depends_on
+            ):
+                raise ValueError(f"operations[{index}].depends_on contains an invalid id")
+            if len(depends_on) != len(set(depends_on)):
+                raise ValueError(f"operations[{index}].depends_on contains duplicates")
+            validated.append(
+                {
+                    "id": operation_id,
+                    "tool": tool,
+                    "arguments": arguments,
+                    "depends_on": list(depends_on),
+                }
+            )
+
+        known_ids = {operation["id"] for operation in validated}
+        for operation in validated:
+            operation_id = operation["id"]
+            dependencies = operation["depends_on"]
+            if operation_id in dependencies:
+                raise ValueError(f"operation {operation_id} cannot depend on itself")
+            unknown = sorted(set(dependencies) - known_ids)
+            if unknown:
+                raise ValueError(
+                    f"operation {operation_id} depends on unknown operations: {', '.join(unknown)}"
+                )
+        self._validate_dependency_graph(validated)
         return mode, stop_on_error, return_mode, validated
+
+    def _validate_dependency_graph(self, operations: list[dict]) -> None:
+        dependencies = {
+            operation["id"]: operation["depends_on"]
+            for operation in operations
+        }
+        state: dict[str, int] = {}
+        stack: list[str] = []
+
+        def visit(operation_id: str) -> None:
+            current = state.get(operation_id, 0)
+            if current == 2:
+                return
+            if current == 1:
+                start = stack.index(operation_id)
+                cycle = stack[start:] + [operation_id]
+                raise ValueError(f"batch dependency cycle detected: {' -> '.join(cycle)}")
+            if len(stack) >= self.MAX_DEPENDENCY_DEPTH:
+                raise ValueError(
+                    f"batch dependency depth exceeds maximum of {self.MAX_DEPENDENCY_DEPTH}"
+                )
+            state[operation_id] = 1
+            stack.append(operation_id)
+            for dependency in dependencies[operation_id]:
+                visit(dependency)
+            stack.pop()
+            state[operation_id] = 2
+
+        for operation in operations:
+            visit(operation["id"])
 
     def _execute_one(self, parent_request_id: str, operation: dict) -> dict:
         response = self._dispatch(
@@ -143,28 +211,77 @@ class BatchExecutor:
         return {
             "id": operation["id"],
             "tool": operation["tool"],
+            "depends_on": operation["depends_on"],
             "status": "succeeded" if response.get("ok") else "failed",
             "response": response,
         }
 
-    def _execute_sequential(self, request_id: str, operations: list[dict], stop_on_error: bool) -> list[dict]:
-        results: list[dict] = []
-        failed = False
-        for operation in operations:
-            if failed and stop_on_error:
-                results.append(
-                    {
-                        "id": operation["id"],
-                        "tool": operation["tool"],
-                        "status": "skipped",
-                        "response": None,
-                    }
+    def _execute_graph(
+        self,
+        request_id: str,
+        operations: list[dict],
+        mode: str,
+        stop_on_error: bool,
+    ) -> list[dict]:
+        pending = {operation["id"] for operation in operations}
+        completed: dict[str, dict] = {}
+        stop_requested = False
+
+        while pending:
+            progressed = False
+            executable: list[dict] = []
+
+            for operation in operations:
+                operation_id = operation["id"]
+                if operation_id not in pending:
+                    continue
+                dependencies = operation["depends_on"]
+                if not all(dependency in completed for dependency in dependencies):
+                    continue
+                blocked_by = [
+                    dependency
+                    for dependency in dependencies
+                    if completed[dependency]["status"] != "succeeded"
+                ]
+                if blocked_by:
+                    completed[operation_id] = self._blocked_item(
+                        operation,
+                        blocked_by,
+                        completed,
+                    )
+                    pending.remove(operation_id)
+                    progressed = True
+                elif stop_requested:
+                    completed[operation_id] = self._skipped_item(operation)
+                    pending.remove(operation_id)
+                    progressed = True
+                else:
+                    executable.append(operation)
+
+            if executable:
+                if mode == "parallel":
+                    items = self._execute_parallel(request_id, executable)
+                    for item in items:
+                        completed[item["id"]] = item
+                        pending.remove(item["id"])
+                    progressed = True
+                else:
+                    for operation in executable:
+                        item = self._execute_one(request_id, operation)
+                        completed[item["id"]] = item
+                        pending.remove(item["id"])
+                        progressed = True
+                        if item["status"] == "failed" and stop_on_error:
+                            stop_requested = True
+                            break
+
+            if not progressed:
+                unresolved = ", ".join(
+                    operation["id"] for operation in operations if operation["id"] in pending
                 )
-                continue
-            item = self._execute_one(request_id, operation)
-            results.append(item)
-            failed = item["status"] == "failed"
-        return results
+                raise RuntimeError(f"batch dependency scheduler stalled: {unresolved}")
+
+        return [completed[operation["id"]] for operation in operations]
 
     def _execute_parallel(self, request_id: str, operations: list[dict]) -> list[dict]:
         results: list[dict | None] = [None] * len(operations)
@@ -179,12 +296,48 @@ class BatchExecutor:
                 results[index] = future.result()
         return [item for item in results if item is not None]
 
+    @staticmethod
+    def _blocked_item(
+        operation: dict,
+        blocked_by: list[str],
+        completed: dict[str, dict],
+    ) -> dict:
+        return {
+            "id": operation["id"],
+            "tool": operation["tool"],
+            "depends_on": operation["depends_on"],
+            "status": "blocked",
+            "blocked_by": blocked_by,
+            "dependency_statuses": {
+                dependency: completed[dependency]["status"]
+                for dependency in blocked_by
+            },
+            "skip_reason": "dependency_not_succeeded",
+            "response": None,
+        }
+
+    @staticmethod
+    def _skipped_item(operation: dict) -> dict:
+        return {
+            "id": operation["id"],
+            "tool": operation["tool"],
+            "depends_on": operation["depends_on"],
+            "status": "skipped",
+            "skip_reason": "stop_on_error",
+            "response": None,
+        }
+
     def _format_result(self, item: dict, return_mode: str) -> dict:
         base = {
             "id": item["id"],
             "tool": item["tool"],
             "status": item["status"],
         }
+        if item.get("depends_on"):
+            base["depends_on"] = item["depends_on"]
+        for key in ("blocked_by", "dependency_statuses", "skip_reason"):
+            if key in item:
+                base[key] = item[key]
         response = item.get("response")
         if response is None:
             return base

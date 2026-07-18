@@ -462,8 +462,15 @@ class TaskManager:
             counts = result.get("counts") if isinstance(result.get("counts"), dict) else {}
             failed = int(counts.get("failed", 0) or 0)
             skipped = int(counts.get("skipped", 0) or 0)
+            blocked = int(counts.get("blocked", 0) or 0)
             succeeded = int(counts.get("succeeded", 0) or 0)
-            status = "succeeded" if failed == 0 and skipped == 0 else "partial" if succeeded else "failed"
+            status = (
+                "succeeded"
+                if failed == 0 and skipped == 0 and blocked == 0
+                else "partial"
+                if succeeded
+                else "failed"
+            )
             summary = self._select(result, "batch_id", "mode", "duration_ms", "truncated")
             summary["counts"] = self._clip_value(counts)
             return status, "completed" if status == "succeeded" else status, summary, self._progress_from_counts(counts), result_ref

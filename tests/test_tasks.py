@@ -130,7 +130,16 @@ def test_task_result_normalization_and_filters(config) -> None:
     batch_result = tasks.complete_from_result(
         batch,
         "wb_batch",
-        {"batch_id": "batch_demo", "counts": {"total": 3, "succeeded": 2, "failed": 1, "skipped": 0}},
+        {
+            "batch_id": "batch_demo",
+            "counts": {
+                "total": 2,
+                "succeeded": 1,
+                "failed": 0,
+                "skipped": 0,
+                "blocked": 1,
+            },
+        },
     )
     transaction_result = tasks.complete_from_result(
         transaction,

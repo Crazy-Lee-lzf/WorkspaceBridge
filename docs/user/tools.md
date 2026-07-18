@@ -114,7 +114,7 @@ WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 - `succeeded`、`partial`、`failed`；
 - `cancelled`、`timed_out`、`interrupted`。
 
-`partial` 用于工作流或 Batch 中部分步骤成功、部分步骤失败或跳过的情况。`phase` 用于说明更具体的执行阶段，例如 `queued`、`executing`、`validated`、`previewed`、`completed` 或失败类型。
+`partial` 用于工作流或 Batch 中部分步骤成功、部分步骤失败、阻塞或跳过的情况。`phase` 用于说明更具体的执行阶段，例如 `queued`、`executing`、`validated`、`previewed`、`completed` 或失败类型。
 
 查询单个任务：
 
@@ -190,24 +190,55 @@ WorkspaceBridge 当前公开 43 个 `wb_*` 工具。
 
 - `wb_batch`
 
-`wb_batch` 在一次 MCP 请求中执行最多 20 个现有工具。每个子操作仍独立执行原工具的参数校验、Root 权限检查、超时和审计，不会获得额外权限。
+`wb_batch` 在一次 MCP 请求中执行最多 20 个现有工具。每个子操作仍独立执行原工具的参数校验、Root 权限检查、超时和审计，不会获得额外权限。未提供 `depends_on` 时，顺序与并行模式保持原有行为。
+
+每个操作可声明同一批次内其他操作 ID：
 
 ```json
 {
   "mode": "sequential",
-  "stop_on_error": true,
+  "stop_on_error": false,
   "return_mode": "summary",
   "operations": [
     {
+      "id": "context",
+      "tool": "wb_project_context",
+      "arguments": {"root": "test-workspace"}
+    },
+    {
       "id": "status",
       "tool": "wb_git_status",
-      "arguments": {"root": "test-workspace", "path": ""}
+      "arguments": {"root": "test-workspace"},
+      "depends_on": ["context"]
     }
   ]
 }
 ```
 
-顺序模式支持失败后停止；并行模式要求 `stop_on_error=false`，首版只允许无副作用的只读工具。禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。
+`depends_on` 的规则：
+
+- 可以引用数组中位于前面或后面的操作，执行顺序由依赖图而不是声明位置决定；
+- 依赖 ID 必须存在、不能重复、不能引用自身；
+- 循环依赖会在任何子工具执行前拒绝整个 Batch；
+- 最大节点数和最大依赖深度均为 20；
+- 当前只控制调度与状态传播，不会把前一步结果自动写入后一步 `arguments`。
+
+节点只有在所有直接依赖均为 `succeeded` 后才执行。结果状态含义：
+
+- `succeeded`：原工具调用的统一响应 `ok=true`；
+- `failed`：原工具调用失败；
+- `blocked`：至少一个直接依赖为 `failed`、`skipped` 或 `blocked`，节点未执行；
+- `skipped`：顺序模式中启用 `stop_on_error=true` 后，节点与失败节点没有依赖阻塞关系，但因全局停止策略未执行。
+
+`blocked` 节点返回 `blocked_by`、`dependency_statuses` 和 `skip_reason=dependency_not_succeeded`；全局跳过节点返回 `skip_reason=stop_on_error`。`counts` 保留原有 `total/succeeded/failed/skipped` 字段，并仅在实际出现阻塞节点时增加 `blocked`。结果中的 `has_dependencies` 表示本批次是否声明了依赖。
+
+执行模式：
+
+- `mode=sequential`：按拓扑可执行顺序一次运行一个节点；`stop_on_error=false` 时，无关分支可在其他分支失败后继续；
+- `mode=parallel`：同一拓扑层中已就绪的节点并行执行，下一层等待依赖层完成；仍要求 `stop_on_error=false`，并且所有节点必须属于现有只读并行白名单；
+- 无论实际执行顺序如何，最终 `operations` 数组始终保持输入顺序。
+
+禁止嵌套 `wb_batch`。`return_mode` 可选 `summary`、`errors` 或 `full`，依赖状态元数据在三种模式中均会保留。可运行 `python benchmarks/benchmark_batch.py` 测量本机直接调用与批处理的差异。
 
 ## 内置工作流
 
