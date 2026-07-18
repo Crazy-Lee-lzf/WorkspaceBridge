@@ -25,6 +25,8 @@ class BatchExecutor:
         "wb_list_ports",
         "wb_list_directory",
         "wb_read_file",
+        "wb_read_files",
+        "wb_read_file_range",
         "wb_find_files",
         "wb_search_text",
         "wb_inspect_project",

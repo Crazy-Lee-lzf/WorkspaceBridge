@@ -7,6 +7,8 @@ All notable changes to WorkspaceBridge are documented here.
 ### Added
 
 - `wb_batch` server-side sequential and read-only parallel execution with per-operation validation, audit records, output limits, and nested-batch rejection.
+- `wb_read_files` for bounded multi-file reads with ordered partial-failure results.
+- `wb_read_file_range` for 1-based inclusive UTF-8 line-range reads with continuation metadata.
 - Process-identity-aware lifecycle management, dynamic readiness checks, and `health.cmd` with a PowerShell fallback wrapper.
 - A repeatable local MCP benchmark for direct calls, sequential batches, and parallel batches.
 

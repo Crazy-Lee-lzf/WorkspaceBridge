@@ -16,6 +16,7 @@ def test_capabilities_are_local_only(config) -> None:
 def test_mcp_server_can_be_created(config) -> None:
     assert create_server(config) is not None
 
+
 def test_read_only_root_write_returns_path_not_allowed(config) -> None:
     config.roots[0].permission = "read-only"
     server = WorkspaceBridgeServer(config)
@@ -27,3 +28,28 @@ def test_read_only_root_write_returns_path_not_allowed(config) -> None:
     assert response["ok"] is False
     assert response["errors"][0]["code"] == "PATH_NOT_ALLOWED"
 
+
+def test_new_read_tools_are_exposed_and_dispatched(config, workspace_dir) -> None:
+    (workspace_dir / "first.txt").write_text("""a
+b
+c
+""", encoding="utf-8")
+    (workspace_dir / "second.txt").write_text("second", encoding="utf-8")
+    server = WorkspaceBridgeServer(config)
+
+    assert "wb_read_files" in TOOL_NAMES
+    assert "wb_read_file_range" in TOOL_NAMES
+    many = server.dispatch(
+        "req_many", "wb_read_files",
+        {"root": "workspace", "paths": ["first.txt", "second.txt"]},
+    )
+    ranged = server.dispatch(
+        "req_range", "wb_read_file_range",
+        {"root": "workspace", "path": "first.txt", "start_line": 2, "end_line": 2},
+    )
+
+    assert many["ok"] is True
+    assert many["result"]["counts"]["succeeded"] == 2
+    assert ranged["ok"] is True
+    assert ranged["result"]["content"].replace("\r\n", "\n") == "b\n"
+    assert server._capabilities()["limits"]["max_read_files"] == 10

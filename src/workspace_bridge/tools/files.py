@@ -78,6 +78,8 @@ def _apply_unified_patch_text(original: str, patch_content: str) -> str:
 class FileTools:
     """Secure file operations within allowed roots."""
 
+    MAX_MULTI_READ_FILES = 10
+
     def __init__(self, config: Config, audit: AuditLogger):
         self.config = config
         self.audit = audit
@@ -148,6 +150,174 @@ class FileTools:
             "sha256": file_hash,
             "modified": info["modified"],
             "truncated": truncated,
+        }
+
+    def read_files(self, request_id: str, root: str, paths: list[str],
+                   max_chars_per_file: Optional[int] = None,
+                   max_total_chars: Optional[int] = None) -> dict:
+        """Read several files while bounding aggregate response content."""
+        if not isinstance(paths, list) or not paths:
+            raise ValueError("paths must be a non-empty array")
+        if len(paths) > self.MAX_MULTI_READ_FILES:
+            raise ValueError(f"paths exceeds maximum of {self.MAX_MULTI_READ_FILES}")
+        if not all(isinstance(path, str) and path for path in paths):
+            raise ValueError("paths must contain non-empty strings")
+        self.guard.resolve(root, ".")
+
+        output_limit = self.config.execution.max_stdout_chars
+        if max_total_chars is not None:
+            if isinstance(max_total_chars, bool) or not isinstance(max_total_chars, int):
+                raise ValueError("max_total_chars must be an integer")
+            if max_total_chars < 1 or max_total_chars > output_limit:
+                raise ValueError(f"max_total_chars must be between 1 and {output_limit}")
+            output_limit = max_total_chars
+        if output_limit < len(paths):
+            raise ValueError("max_total_chars must be at least the number of paths")
+
+        requested_per_file = 10000 if max_chars_per_file is None else max_chars_per_file
+        if isinstance(requested_per_file, bool) or not isinstance(requested_per_file, int):
+            raise ValueError("max_chars_per_file must be an integer")
+        if requested_per_file < 1 or requested_per_file > self.config.execution.max_stdout_chars:
+            raise ValueError(
+                "max_chars_per_file must be between 1 and "
+                f"{self.config.execution.max_stdout_chars}"
+            )
+
+        effective_per_file = min(requested_per_file, output_limit // len(paths))
+        results = []
+        succeeded = 0
+        failed = 0
+        content_chars = 0
+        for index, path in enumerate(paths):
+            try:
+                item = self.read_file(f"{request_id}:{index}", root, path)
+                content = item["content"]
+                clipped = len(content) > effective_per_file
+                if clipped:
+                    content = content[:effective_per_file]
+                results.append({
+                    "path": path,
+                    "status": "succeeded",
+                    "content": content,
+                    "encoding": item["encoding"],
+                    "size": item["size"],
+                    "sha256": item["sha256"],
+                    "modified": item["modified"],
+                    "truncated": item["truncated"] or clipped,
+                })
+                content_chars += len(content)
+                succeeded += 1
+            except ValueError as exc:
+                results.append({"path": path, "status": "failed", "error": str(exc)})
+                failed += 1
+
+        self.audit.log_tool_call(
+            request_id, "wb_read_files", root=root,
+            relative_path=f"{len(paths)} paths", risk_level="low",
+        )
+        return {
+            "root": root,
+            "counts": {"total": len(paths), "succeeded": succeeded, "failed": failed},
+            "limits": {
+                "max_total_chars": output_limit,
+                "max_chars_per_file": effective_per_file,
+            },
+            "content_chars": content_chars,
+            "files": results,
+        }
+
+    def read_file_range(self, request_id: str, root: str, path: str,
+                        start_line: int = 1, end_line: Optional[int] = None,
+                        max_chars: Optional[int] = None) -> dict:
+        """Read a 1-based inclusive line range from a UTF-8 text file."""
+        if isinstance(start_line, bool) or not isinstance(start_line, int) or start_line < 1:
+            raise ValueError("start_line must be an integer greater than or equal to 1")
+        if end_line is not None:
+            if isinstance(end_line, bool) or not isinstance(end_line, int):
+                raise ValueError("end_line must be an integer")
+            if end_line < start_line:
+                raise ValueError("end_line must be greater than or equal to start_line")
+
+        output_limit = self.config.execution.max_stdout_chars if max_chars is None else max_chars
+        if isinstance(output_limit, bool) or not isinstance(output_limit, int):
+            raise ValueError("max_chars must be an integer")
+        if output_limit < 1 or output_limit > self.config.execution.max_stdout_chars:
+            raise ValueError(
+                f"max_chars must be between 1 and {self.config.execution.max_stdout_chars}"
+            )
+
+        real = self.guard.resolve(root, path)
+        if not os.path.isfile(real):
+            raise ValueError(f"Not a file: {path}")
+        file_size = os.path.getsize(real)
+        max_bytes = self.config.limits.max_read_file_mb * 1024 * 1024
+        if file_size > max_bytes:
+            raise ValueError(
+                f"File exceeds max read size ({self.config.limits.max_read_file_mb}MB)"
+            )
+
+        raw = Path(real).read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Range read requires a UTF-8 text file") from exc
+
+        lines = text.splitlines(keepends=True)
+        total_lines = len(lines)
+        requested_end = total_lines if end_line is None else min(end_line, total_lines)
+        selected = lines[start_line - 1:requested_end] if start_line <= total_lines else []
+
+        chunks: list[str] = []
+        used_chars = 0
+        returned_lines = 0
+        partial_line = False
+        for line in selected:
+            remaining = output_limit - used_chars
+            if remaining <= 0:
+                break
+            if len(line) <= remaining:
+                chunks.append(line)
+                used_chars += len(line)
+                returned_lines += 1
+                continue
+            if not chunks:
+                chunks.append(line[:remaining])
+                used_chars += remaining
+                returned_lines = 1
+                partial_line = True
+            break
+
+        actual_end = start_line + returned_lines - 1 if returned_lines else None
+        truncated = returned_lines < len(selected) or partial_line
+        has_more = truncated or requested_end < total_lines
+        next_start_line = None
+        if has_more and not partial_line:
+            next_start_line = start_line + returned_lines
+
+        file_hash = sha256_file(real, max_bytes * 2)
+        info = get_file_info(real)
+        self.audit.log_tool_call(
+            request_id, "wb_read_file_range", root=root, relative_path=path,
+            risk_level="low", file_hash=file_hash, file_size=file_size,
+        )
+        return {
+            "root": root,
+            "path": path,
+            "content": "".join(chunks),
+            "encoding": "utf-8",
+            "size": file_size,
+            "sha256": file_hash,
+            "modified": info["modified"],
+            "total_lines": total_lines,
+            "requested_start_line": start_line,
+            "requested_end_line": end_line,
+            "returned_start_line": start_line if returned_lines else None,
+            "returned_end_line": actual_end,
+            "returned_lines": returned_lines,
+            "truncated": truncated,
+            "partial_line": partial_line,
+            "has_more": has_more,
+            "next_start_line": next_start_line,
         }
 
     def write_file(self, request_id: str, root: str, path: str,

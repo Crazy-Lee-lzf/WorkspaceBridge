@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 29 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 31 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -37,12 +37,45 @@ WorkspaceBridge 当前公开 29 个 `wb_*` 工具。
 
 - `wb_list_directory`
 - `wb_read_file`
+- `wb_read_files`
+- `wb_read_file_range`
 - `wb_write_file`
 - `wb_apply_patch`
 - `wb_copy_path`
 - `wb_move_path`
 - `wb_delete_path`
 - `wb_restore_deleted`
+
+### 一次读取多个文件
+
+`wb_read_files` 可在同一 Root 中一次读取最多 10 个文件。某个文件不存在或路径无效时，该文件返回 `failed`，其他文件仍继续读取；无效 Root 会拒绝整个请求。
+
+```json
+{
+  "root": "test-workspace",
+  "paths": ["README.md", "pyproject.toml", "src/main.py"],
+  "max_chars_per_file": 10000,
+  "max_total_chars": 30000
+}
+```
+
+返回结果保持输入顺序，并为每个文件提供内容、编码、大小、SHA-256、修改时间和截断状态。服务端会根据文件数量公平分配总输出额度，实际单文件上限可能低于请求值。最大总输出不能超过配置中的 `max_stdout_chars`。
+
+### 按行读取文件
+
+`wb_read_file_range` 使用从 1 开始的包含式行号读取 UTF-8 文本，适合长源码、日志和配置文件。
+
+```json
+{
+  "root": "test-workspace",
+  "path": "src/main.py",
+  "start_line": 120,
+  "end_line": 180,
+  "max_chars": 12000
+}
+```
+
+结果包含总行数、请求范围、实际返回范围、`has_more`、`next_start_line` 和截断状态。工具保留原文件换行符。若单行本身超过 `max_chars`，会截断该行并设置 `partial_line=true`；这种情况下不会提供可直接续读的 `next_start_line`。
 
 写入采用临时文件加原子替换。已有文件可在写入时提供 `expected_sha256`，防止基于旧内容覆盖新的修改。
 

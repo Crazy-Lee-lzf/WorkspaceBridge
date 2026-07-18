@@ -45,6 +45,8 @@ TOOL_DEFINITIONS = [
 
     {"name": "wb_list_directory", "description": "List directory entries inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_entries": {"type": "integer"}}}},
     {"name": "wb_read_file", "description": "Read a text or binary file. Binary data is returned as hexadecimal text.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "wb_read_files", "description": "Read up to 10 files in one request with bounded aggregate output.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "paths": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}}, "max_chars_per_file": {"type": "integer", "minimum": 1}, "max_total_chars": {"type": "integer", "minimum": 1}}, "required": ["paths"]}},
+    {"name": "wb_read_file_range", "description": "Read a 1-based inclusive line range from a UTF-8 text file.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1, "default": 1}, "end_line": {"type": "integer", "minimum": 1}, "max_chars": {"type": "integer", "minimum": 1}}, "required": ["path"]}},
     {"name": "wb_write_file", "description": "Atomically write a file, optionally checking its previous SHA-256.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "content": {"type": "string"}, "encoding": {"type": "string", "enum": ["utf-8", "hex", "base64"], "default": "utf-8"}, "expected_sha256": {"type": "string"}}, "required": ["path", "content"]}},
     {"name": "wb_apply_patch", "description": "Apply a unified diff patch to one file.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "patch_content": {"type": "string"}, "expected_sha256": {"type": "string"}}, "required": ["path", "patch_content"]}},
     {"name": "wb_copy_path", "description": "Copy a file or directory inside one allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}},
@@ -147,6 +149,10 @@ class WorkspaceBridgeServer:
                 result = self.file_tools.list_directory(request_id, root, params.get("path", ""), params.get("max_entries"))
             elif tool_name == "wb_read_file":
                 result = self.file_tools.read_file(request_id, root, params["path"])
+            elif tool_name == "wb_read_files":
+                result = self.file_tools.read_files(request_id, root, params["paths"], params.get("max_chars_per_file"), params.get("max_total_chars"))
+            elif tool_name == "wb_read_file_range":
+                result = self.file_tools.read_file_range(request_id, root, params["path"], params.get("start_line", 1), params.get("end_line"), params.get("max_chars"))
             elif tool_name == "wb_write_file":
                 result = self.file_tools.write_file(request_id, root, params["path"], params["content"], params.get("encoding", "utf-8"), params.get("expected_sha256", ""))
             elif tool_name == "wb_apply_patch":
@@ -249,6 +255,7 @@ class WorkspaceBridgeServer:
                 "max_stdout_chars": self.config.execution.max_stdout_chars,
                 "max_parallel_jobs": self.config.execution.max_parallel_jobs,
                 "max_batch_operations": BatchExecutor.MAX_OPERATIONS,
+                "max_read_files": FileTools.MAX_MULTI_READ_FILES,
                 "snapshot_before_write": self.config.policy.snapshot_before_write,
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
