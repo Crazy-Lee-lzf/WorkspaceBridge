@@ -22,7 +22,7 @@
 ## 静态检查
 
 ```bat
-.venv\Scripts\python.exe -m ruff check src tests
+.venv\Scripts\python.exe -m ruff check src tests tools
 ```
 
 ## 运行验证
@@ -34,3 +34,8 @@ scripts\windows\status.cmd --json
 ```
 
 除 HTTP 健康检查外，发布前还应使用 MCP 客户端完成初始化、`tools/list` 和至少一个 `tools/call`。
+
+
+## GitHub Actions
+
+`.github/workflows/ci.yml` 在 Windows 上使用 Python 3.11 和 3.12 执行 Ruff、完整 pytest、wheel 构建、全新虚拟环境安装和 CLI Help smoke。发布前本机验证仍然必需，CI 不替代真实 MCP/Tunnel 回归。

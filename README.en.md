@@ -44,8 +44,8 @@ The Chinese README is the default project overview. This English version is prov
 ## Quick start
 
 ```bat
-cd /d E:\codex\workspace-bridge
-scripts\windows\install.cmd
+cd /d C:\Tools\WorkspaceBridge
+scripts\windows\install.cmd      rem production installation
 scripts\windows\doctor.cmd
 scripts\windows\start.cmd
 scripts\windows\status.cmd
@@ -60,7 +60,7 @@ Health: http://127.0.0.1:27677/healthz
 Ready:  http://127.0.0.1:27677/readyz
 ```
 
-Edit `config/workspace-bridge.toml` before use and restrict `[[roots]]` to directories ChatGPT is explicitly allowed to access.
+The first installation copies `config/workspace-bridge.example.toml` to the ignored local `config/workspace-bridge.toml`. The safe default exposes only the source checkout as read-only and disables process and Shell access; add only explicitly approved `[[roots]]`.
 
 ChatGPT cannot connect directly to a local `127.0.0.1` MCP endpoint. Use Secure MCP Tunnel or another supported private MCP connection method; the local service itself can remain bound to `127.0.0.1`.
 
@@ -70,25 +70,26 @@ Use a read-only overview root for browsing and separate writable roots for appro
 
 ```toml
 [[roots]]
-name = "codex-overview"
-path = 'E:\codex'
+name = "projects-overview"
+path = 'D:\Projects'
 permission = "read-only"
 allow_process = false
 allow_shell = false
 
 [[roots]]
-name = "test-workspace"
-path = 'E:\codex\workspacebridge-test'
+name = "my-project"
+path = 'D:\Projects\MyProject'
 permission = "read-write"
 allow_process = true
-allow_shell = true
+allow_shell = false
 ```
 
-This lets ChatGPT inspect the project list under `E:\codex` while restricting writes and command execution to the explicitly approved test workspace. See [workspace root configuration](docs/user/configuration.md#recommended-root-layout) for details.
+This lets ChatGPT inspect the project list while restricting writes and explicit process execution to the approved project Root; Shell remains disabled until separately enabled. See [workspace root configuration](docs/user/configuration.md#recommended-root-layout) for details.
 
 ## Commands
 
 ```bat
+scripts\windows\install-dev.cmd rem development installation with Ruff/pytest
 scripts\windows\run.cmd       rem foreground
 scripts\windows\start.cmd     rem detached background process
 scripts\windows\stop.cmd
@@ -121,7 +122,7 @@ WorkspaceBridge intentionally does not include:
 
 ## Status
 
-The current release is an alpha baseline. Tool names and configuration are expected to remain compatible within the `0.1.x` series, but security-sensitive deployments should review configuration and source before use.
+The current release is `0.2.0-beta.1`. The core local-development toolchain is usable, but validate configuration in a non-critical workspace first; `0.2.x` will prioritize tool-name and configuration compatibility during the beta series.
 
 ## License
 

@@ -374,7 +374,7 @@ trash:<deleted_item_id>
 {
   "item_types": ["snapshot", "trash"],
   "statuses": ["active", "missing", "restored", "cleaned"],
-  "root": "test-workspace",
+  "root": "my-project",
   "path_prefix": "src/",
   "limit": 50,
   "offset": 0
@@ -522,12 +522,12 @@ trash:<deleted_item_id>
     {
       "id": "context",
       "tool": "wb_project_context",
-      "arguments": {"root": "test-workspace"}
+      "arguments": {"root": "my-project"}
     },
     {
       "id": "status",
       "tool": "wb_git_status",
-      "arguments": {"root": "test-workspace"},
+      "arguments": {"root": "my-project"},
       "depends_on": ["context"]
     }
   ]
@@ -552,7 +552,7 @@ trash:<deleted_item_id>
   "tool": "wb_read_files",
   "depends_on": ["find"],
   "arguments": {
-    "root": "test-workspace",
+    "root": "my-project",
     "paths": {
       "$ref": "find",
       "path": ["result", "results"],
@@ -603,14 +603,14 @@ Batch 顶层结果增加 `has_references` 和 `references_resolved`。实际包�
   "tool": "wb_read_file",
   "depends_on": ["deploy"],
   "arguments": {
-    "root": "test-workspace",
+    "root": "my-project",
     "path": "health.ok"
   },
   "on_failure": "compensate",
   "compensation": {
     "tool": "wb_move_path",
     "arguments": {
-      "root": "test-workspace",
+      "root": "my-project",
       "source": {
         "$ref": "deploy",
         "path": ["result", "path"]
@@ -684,7 +684,7 @@ WorkspaceBridge 同时支持代码内置工作流和受控配置工作流。`wb_
 ```json
 {
   "workflow": "verify-changes",
-  "root": "test-workspace",
+  "root": "my-project",
   "path": "",
   "return_mode": "errors",
   "timeout_sec": 300,
@@ -745,7 +745,7 @@ WorkspaceBridge 同时支持代码内置工作流和受控配置工作流。`wb_
     "root": {
       "type": "string",
       "required": true,
-      "enum": ["test-workspace"],
+      "enum": ["my-project"],
       "max_length": 64
     },
     "path": {
@@ -789,7 +789,7 @@ WorkspaceBridge 同时支持代码内置工作流和受控配置工作流。`wb_
 {
   "workflow": "project-summary",
   "inputs": {
-    "root": "test-workspace",
+    "root": "my-project",
     "path": ""
   },
   "return_mode": "summary"
@@ -843,7 +843,7 @@ boolean_array
 
 ```json
 {
-  "root": "codex-overview",
+  "root": "projects-overview",
   "path": "workspace-bridge",
   "return_mode": "summary",
   "preview_chars": 1000,
@@ -875,7 +875,7 @@ boolean_array
 
 ```json
 {
-  "root": "test-workspace",
+  "root": "my-project",
   "dry_run": false,
   "changes": [
     {
@@ -905,7 +905,7 @@ boolean_array
 
 ```json
 {
-  "root": "test-workspace",
+  "root": "my-project",
   "paths": ["README.md", "pyproject.toml", "src/main.py"],
   "max_chars_per_file": 10000,
   "max_total_chars": 30000
@@ -920,7 +920,7 @@ boolean_array
 
 ```json
 {
-  "root": "test-workspace",
+  "root": "my-project",
   "path": "src/main.py",
   "start_line": 120,
   "end_line": 180,
@@ -952,7 +952,7 @@ boolean_array
 
 ```json
 {
-  "root": "test-workspace",
+  "root": "my-project",
   "executable": "python",
   "args": ["-m", "pytest", "-q"],
   "return_mode": "tail",

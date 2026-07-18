@@ -1,10 +1,12 @@
 # 配置说明
 
-主配置文件：
+本地主配置文件：
 
 ```text
 config\workspace-bridge.toml
 ```
+
+该文件由 Git 忽略；公开模板是 `config\workspace-bridge.example.toml`。首次运行 `install.cmd` 时若本地配置不存在，会自动复制安全模板，不会覆盖已有配置。
 
 ## Server
 
@@ -65,32 +67,32 @@ allow_shell = false
 
 ```toml
 [[roots]]
-name = "codex-overview"
-path = 'E:\codex'
+name = "projects-overview"
+path = 'D:\Projects'
 permission = "read-only"
 allow_process = false
 allow_shell = false
 
 [[roots]]
-name = "test-workspace"
-path = 'E:\codex\workspacebridge-test'
+name = "my-project"
+path = 'D:\Projects\MyProject'
 permission = "read-write"
 allow_process = true
-allow_shell = true
+allow_shell = false
 ```
 
 这种布局下：
 
-- `codex-overview` 可以列出和读取 `E:\codex` 下的项目，但不能修改文件或执行命令。
-- `test-workspace` 可以在 `E:\codex\workspacebridge-test` 内读写、删除与恢复文件、创建和解压归档、执行 Shell、启动进程以及使用 Git。
+- `projects-overview` 可以列出和读取 `D:\Projects` 下的项目，但不能修改文件或执行命令。
+- `my-project` 可以在 `D:\Projects\MyProject` 内读写、删除与恢复文件、创建和解压归档并启动显式进程；示例仍关闭 Shell，需要时必须同时显式开启 Root 与全局策略。
 - 可写子 Root 可以位于只读总览 Root 内，因为每次工具调用都会按选定的 Root 名称独立应用权限策略。
 - 需要开放真实项目时，应新增一个单独的可写 `[[roots]]`，而不是把整个总览目录改成可写。
 
 向 ChatGPT 发出操作请求时，可以明确指定 Root：
 
 ```text
-使用 test-workspace Root 创建测试文件并运行项目检查。
-使用 codex-overview Root 只查看项目列表，不要修改文件。
+使用 my-project Root 创建测试文件并运行项目检查。
+使用 projects-overview Root 只查看项目列表，不要修改文件。
 ```
 
 修改 `config/workspace-bridge.toml` 后，需要重启 WorkspaceBridge：
@@ -103,8 +105,8 @@ scripts\windows\status.cmd
 随后刷新或重新连接 ChatGPT 应用，使其重新读取能力信息。正确的能力结果应显示：
 
 ```text
-codex-overview read-only
-test-workspace read-write
+projects-overview read-only
+my-project read-write
 ```
 
 ## Execution
@@ -141,10 +143,10 @@ max_result_mb = 100
 [policy]
 snapshot_before_write = true
 trash_instead_of_delete = true
-shell_enabled = true
+shell_enabled = false
 ```
 
-建议保留前两项。关闭 `shell_enabled` 后，显式进程工具仍可按配置工作，但 Shell 字符串命令会被禁止。
+公开模板默认关闭 `shell_enabled`，建议只在确有必要且 Root 级 `allow_shell=true` 时启用。关闭后，显式进程工具仍可按配置工作，但 Shell 字符串命令会被禁止。
 
 ## Retention
 

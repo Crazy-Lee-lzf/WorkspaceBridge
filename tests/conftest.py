@@ -7,6 +7,7 @@ import pytest
 from workspace_bridge.config import (
     Config,
     ExecutionConfig,
+    PolicyConfig,
     RetentionConfig,
     RootConfig,
     StateConfig,
@@ -36,6 +37,7 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             pid_file=str(data / "workspace-bridge.pid"),
         ),
         execution=ExecutionConfig(default_shell="cmd.exe"),
+        policy=PolicyConfig(shell_enabled=True),
         retention=RetentionConfig(
             results_days=1,
             jobs_days=1,
@@ -46,5 +48,13 @@ def config(tmp_path: Path, workspace_dir: Path) -> Config:
             max_cleanup_items=100,
         ),
         workflows=WorkflowsConfig(directory=str(data / "workflows")),
-        roots=[RootConfig(name="workspace", path=str(workspace_dir))],
+        roots=[
+            RootConfig(
+                name="workspace",
+                path=str(workspace_dir),
+                permission="read-write",
+                allow_process=True,
+                allow_shell=True,
+            )
+        ],
     )

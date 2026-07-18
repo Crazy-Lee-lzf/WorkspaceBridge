@@ -24,6 +24,7 @@ data/
 *.pid
 
 # Local configuration and secrets
+config/workspace-bridge.toml
 .env
 .env.*
 !.env.example

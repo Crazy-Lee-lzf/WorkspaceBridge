@@ -19,6 +19,7 @@ import psutil
 from mcp.server import Server
 from mcp.types import TextContent, Tool
 
+from . import __version__
 from .approvals import audit_command
 from .audit import AuditLogger
 from .audit_history import (
@@ -612,7 +613,7 @@ class WorkspaceBridgeServer:
     def _capabilities(self) -> dict:
         return {
             "name": "WorkspaceBridge",
-            "version": "0.1.0",
+            "version": __version__,
             "roots": self.guard.get_allowed_roots(),
             "git_enabled": self.config.git.enabled,
             "shell_enabled": self.config.policy.shell_enabled,

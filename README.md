@@ -42,8 +42,8 @@ WorkspaceBridge 直接运行在持有工作区的电脑上。它不会内嵌或�
 ## 快速开始
 
 ```bat
-cd /d E:\codex\workspace-bridge
-scripts\windows\install.cmd
+cd /d C:\Tools\WorkspaceBridge
+scripts\windows\install.cmd      rem 正式安装
 scripts\windows\doctor.cmd
 scripts\windows\start.cmd
 scripts\windows\status.cmd
@@ -58,7 +58,7 @@ Health: http://127.0.0.1:27677/healthz
 Ready:  http://127.0.0.1:27677/readyz
 ```
 
-使用前请编辑 `config/workspace-bridge.toml`，只把确实允许 ChatGPT 访问的目录配置为 `[[roots]]`。
+首次安装会从 `config/workspace-bridge.example.toml` 生成本地 `config/workspace-bridge.toml`。安全默认配置只读开放源码目录，并关闭进程与 Shell；使用前请按需增加明确授权的 `[[roots]]`。
 
 ChatGPT 不能直接连接本机 `127.0.0.1` MCP 地址。可使用 Secure MCP Tunnel 或其他受支持的私有 MCP 连接方式，本地服务本身仍可保持只监听 `127.0.0.1`。
 
@@ -68,25 +68,26 @@ ChatGPT 不能直接连接本机 `127.0.0.1` MCP 地址。可使用 Secure MCP T
 
 ```toml
 [[roots]]
-name = "codex-overview"
-path = 'E:\codex'
+name = "projects-overview"
+path = 'D:\Projects'
 permission = "read-only"
 allow_process = false
 allow_shell = false
 
 [[roots]]
-name = "test-workspace"
-path = 'E:\codex\workspacebridge-test'
+name = "my-project"
+path = 'D:\Projects\MyProject'
 permission = "read-write"
 allow_process = true
-allow_shell = true
+allow_shell = false
 ```
 
-这样 ChatGPT 可以通过 `codex-overview` 查看 `E:\codex` 下的项目，但只有在明确选择 `test-workspace` 时才能写文件或执行命令。完整说明见 [工作区 Root 配置](docs/user/configuration.md#recommended-root-layout)。
+这样 ChatGPT 可以通过 `projects-overview` 查看项目列表，但只有在明确选择 `my-project` 时才能写文件或执行显式进程；Shell 仍保持关闭，确有需要时再单独启用。完整说明见 [工作区 Root 配置](docs/user/configuration.md#recommended-root-layout)。
 
 ## 常用命令
 
 ```bat
+scripts\windows\install-dev.cmd rem 开发安装（含 Ruff/pytest）
 scripts\windows\run.cmd       rem 前台运行
 scripts\windows\start.cmd     rem 后台启动
 scripts\windows\stop.cmd
@@ -119,7 +120,7 @@ WorkspaceBridge 明确不包含：
 
 ## 当前状态
 
-当前版本是 Alpha 基线。`0.1.x` 系列内预计保持工具名称和配置兼容，但安全敏感场景仍应在使用前审查配置与源码。
+当前版本是 `0.2.0-beta.1`。核心工具链已可用于本地开发，但仍建议先在非关键工作区验证配置；Beta 期间优先保持 `0.2.x` 工具名称与配置兼容。
 
 ## 许可证
 

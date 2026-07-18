@@ -14,19 +14,14 @@ result_dir = "../data/results"
 log_dir = "../data/logs"
 pid_file = "../data/workspace-bridge.pid"
 
+# Safe first-run Root: the source checkout itself is visible but read-only.
+# Add separate read-write Roots only for projects that may be modified.
 [[roots]]
-name = "codex-overview"
-path = 'E:\codex'
+name = "workspace-bridge-source"
+path = ".."
 permission = "read-only"
 allow_process = false
 allow_shell = false
-
-[[roots]]
-name = "test-workspace"
-path = 'E:\codex\workspacebridge-test'
-permission = "read-write"
-allow_process = true
-allow_shell = true
 
 [execution]
 max_timeout_sec = 1800
@@ -46,7 +41,7 @@ max_result_mb = 100
 [policy]
 snapshot_before_write = true
 trash_instead_of_delete = true
-shell_enabled = true
+shell_enabled = false
 
 [retention]
 enabled = true

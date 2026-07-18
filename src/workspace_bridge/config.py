@@ -17,9 +17,9 @@ except ModuleNotFoundError:  # pragma: no cover
 class RootConfig(BaseModel):
     name: str
     path: str
-    permission: Literal["read-only", "read-write"] = "read-write"
-    allow_process: bool = True
-    allow_shell: bool = True
+    permission: Literal["read-only", "read-write"] = "read-only"
+    allow_process: bool = False
+    allow_shell: bool = False
 
 
 class ServerConfig(BaseModel):
@@ -60,7 +60,7 @@ class LimitsConfig(BaseModel):
 class PolicyConfig(BaseModel):
     snapshot_before_write: bool = True
     trash_instead_of_delete: bool = True
-    shell_enabled: bool = True
+    shell_enabled: bool = False
 
 
 class RetentionConfig(BaseModel):

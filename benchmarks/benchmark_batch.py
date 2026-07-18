@@ -116,7 +116,7 @@ async def run(arguments: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Benchmark direct MCP calls against wb_batch")
     parser.add_argument("--url", default="http://127.0.0.1:27677/mcp")
-    parser.add_argument("--root", default="test-workspace")
+    parser.add_argument("--root", default="workspace-bridge-source")
     parser.add_argument("--path", default="")
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--max-entries", type=int, default=20)

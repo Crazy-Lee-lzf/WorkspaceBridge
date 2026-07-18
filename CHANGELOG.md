@@ -4,6 +4,8 @@ All notable changes to WorkspaceBridge are documented here.
 
 ## Unreleased
 
+## [0.2.0-beta.1] - 2026-07-19
+
 ### Added
 
 - `wb_list_recovery_items`, `wb_get_recovery_item`, `wb_restore_snapshot`, `wb_restore_trash_item`, and `wb_cleanup_recovery_items` for stable-ID snapshot/trash discovery, dry-run previews, conflict-checked restore, automatic undo snapshots, directory restore, and precise cleanup.
@@ -30,6 +32,9 @@ All notable changes to WorkspaceBridge are documented here.
 
 ### Changed
 
+- Public configuration is now safe-by-default: local `config/workspace-bridge.toml` is Git-ignored, installation copies a read-only example, and Root/process/Shell defaults are disabled unless explicitly enabled.
+- Production installation now installs runtime dependencies only; `install-dev.cmd` adds Ruff and pytest for contributors.
+- Added Windows GitHub Actions coverage for Python 3.11/3.12, wheel installation, and CLI smoke, plus a reproducible release artifact builder.
 - Snapshot and trash retention cleanup now preserves historical SQLite rows with restored/cleaned timestamps and request IDs instead of deleting recovery metadata; legacy `wb_restore_deleted` also marks the selected trash record restored.
 - Help catalog default listing now returns up to 100 tools so an empty `wb_get_tool_help` call continues to include the complete 54-tool catalog.
 - Request-derived snapshot, trash, and restore-safety filenames now bound the entire generated component, including the original basename, preventing Windows component/path overflow.

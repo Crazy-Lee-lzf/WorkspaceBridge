@@ -2,7 +2,7 @@
 
 ## 版本
 
-项目使用语义化版本：
+当前候选版本为 `0.2.0-beta.1`，Python 包版本使用对应的 PEP 440 形式 `0.2.0b1`。项目使用语义化版本：
 
 - Patch：错误修复和内部调整，不改变工具契约。
 - Minor：新增向后兼容工具或可选配置。
@@ -12,13 +12,13 @@
 
 ```bat
 scripts\windows\doctor.cmd
-.venv\Scripts\python.exe -m ruff check src tests
+.venv\Scripts\python.exe -m ruff check src tests tools
 .venv\Scripts\python.exe -m pytest -q
 scripts\windows\start.cmd
 scripts\windows\status.cmd --json
 ```
 
-随后执行真实 MCP 初始化、工具列表和能力调用测试。
+随后执行真实 MCP 初始化、54 工具列表、能力调用测试，并通过 Tunnel 对已刷新插件执行远程回归。
 
 ## 提交前文件检查
 
@@ -52,8 +52,26 @@ git diff --cached
 - 本地配置覆盖、密钥或令牌
 - Git 内部对象（除非交付方式明确需要）
 
-发布包应优先从 Git 已跟踪文件生成，并在解压副本上重新执行静态检查、测试和配置加载检查。
+发布包应优先从 Git 已跟踪文件生成，并在解压副本上重新执行静态检查、测试和配置加载检查。工作树干净且候选提交确认后运行：
+
+```bat
+.venv\Scripts\python.exe tools\build_release.py
+```
+
+该脚本使用 `git archive HEAD` 生成源码 ZIP，构建 wheel，并写入 `dist\SHA256SUMS.txt`。源码包只包含已提交文件，因此必须先确认 Release 提交已创建。
 
 ## 更新
 
 停止服务，备份 `config` 和 `data`，替换源码后重新运行 `install.cmd`，再执行诊断和测试。运行数据与源码保持分离。
+
+
+## v0.2.0-beta.1 发布顺序
+
+1. 确认 `config/workspace-bridge.toml` 未被 Git 跟踪，公开模板保持只读且关闭 Shell/进程。
+2. 运行 Ruff、pytest、doctor、健康检查和真实本机 MCP 回归。
+3. 构建源码 ZIP、wheel 和 SHA-256 清单，并在全新虚拟环境安装 wheel 验证 CLI。
+4. `git fetch origin --prune` 后确认分支仅 ahead、没有 diverged，再正常 push，禁止 force-push。
+5. 等待 GitHub Actions Windows/Python 3.11 与 3.12 全部通过。
+6. 刷新 ChatGPT 插件 Schema，确认 54 个工具，再执行远程 Tunnel 回归。
+7. 创建注释标签 `v0.2.0-beta.1`，推送标签并创建 GitHub Pre-release。
+8. Release 附件至少包含源码 ZIP、wheel 和 `SHA256SUMS.txt`。

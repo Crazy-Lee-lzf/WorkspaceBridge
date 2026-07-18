@@ -1,6 +1,6 @@
 [project]
 name = "workspace-bridge"
-version = "0.1.0"
+version = "0.2.0b1"
 description = "Secure MCP bridge for ChatGPT-controlled local development workspaces"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -8,7 +8,7 @@ license = { text = "MIT" }
 authors = [{ name = "WorkspaceBridge Contributors" }]
 keywords = ["mcp", "chatgpt", "workspace", "development", "automation"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
@@ -22,6 +22,11 @@ dependencies = [
     "uvicorn>=0.30.0,<1.0.0",
     "tomli>=2.0.0,<3.0.0; python_version < '3.11'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Crazy-Lee-lzf/WorkspaceBridge"
+Repository = "https://github.com/Crazy-Lee-lzf/WorkspaceBridge"
+Issues = "https://github.com/Crazy-Lee-lzf/WorkspaceBridge/issues"
 
 [project.optional-dependencies]
 dev = [
