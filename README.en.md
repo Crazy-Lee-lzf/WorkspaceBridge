@@ -22,6 +22,7 @@ The Chinese README is the default project overview. This English version is prov
 - Multi-file and line-range reads with bounded aggregate output
 - Compact `full`, `summary`, `tail`, and `errors` modes for process, search, project inspection, and Git diff output
 - Built-in `project-preflight`, `verify-changes`, and `git-preflight` workflows for single-call project checks
+- `wb_project_context` live snapshots covering Git state, languages, build systems, instruction documents, structure, recent files, and a comparable context version
 - Optional read-only Git status, diff, and history tools
 - ZIP, TAR, and TAR.GZ creation and safe extraction
 - Local SQLite audit records

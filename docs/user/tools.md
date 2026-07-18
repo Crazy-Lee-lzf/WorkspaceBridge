@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 33 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 34 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -65,6 +65,26 @@ WorkspaceBridge 当前公开 33 个 `wb_*` 工具。
 - `safe_to_commit_staged`：已有暂存文件，且暂存内容没有冲突、whitespace 错误、敏感路径或运行产物；
 - `ready_for_commit`：在上述条件之外，工作区还不存在未暂存和未跟踪文件。
 
+
+## 项目上下文快照
+
+- `wb_project_context`
+
+`wb_project_context` 每次实时读取目标项目，不使用静默缓存。结果聚合 Root/项目路径、Git HEAD 与工作区状态、主要语言、构建系统、关键说明文档、两层目录结构和最近修改文件，并返回 `context_version`。该版本由 Git 状态、关键文档和扫描到的文件元数据共同生成；工作区发生变化时版本也会变化。
+
+```json
+{
+  "root": "codex-overview",
+  "path": "workspace-bridge",
+  "return_mode": "summary",
+  "preview_chars": 1000,
+  "max_recent_files": 20,
+  "max_structure_entries": 100
+}
+```
+
+`summary` 和 `errors` 只返回文档元数据，并自动将结构限制到最多 50 项、最近文件限制到最多 10 项；`full` 返回文档头部预览，`tail` 返回文档尾部预览。单次扫描最多处理 10000 个文件，结果会明确标记扫描、结构或最近文件是否截断。首版的 `cache.enabled=false` 是有意设计，避免返回无法感知的陈旧项目上下文；后续缓存将以 `context_version` 的输入指纹为失效依据。该工具是只读工具，可放入顺序或并行 `wb_batch`。
+
 ## 文件操作
 
 - `wb_list_directory`
@@ -119,6 +139,7 @@ WorkspaceBridge 当前公开 33 个 `wb_*` 工具。
 - `wb_run_shell`
 - `wb_search_text`
 - `wb_inspect_project`
+- `wb_project_context`
 - `wb_git_diff`
 
 为保持兼容性，默认值仍为 `full`：

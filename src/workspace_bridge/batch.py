@@ -30,6 +30,7 @@ class BatchExecutor:
         "wb_find_files",
         "wb_search_text",
         "wb_inspect_project",
+        "wb_project_context",
         "wb_get_job_status",
         "wb_read_job_log",
         "wb_git_status",

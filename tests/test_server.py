@@ -21,6 +21,7 @@ def test_capabilities_are_local_only(config) -> None:
             "wb_inspect_project",
             "wb_git_diff",
             "wb_run_workflow",
+            "wb_project_context",
         ],
     }
     assert result["workflows"] == [
@@ -174,3 +175,42 @@ def test_workflow_is_exposed_and_excluded_from_batch(config) -> None:
     assert "wb_run_workflow" in TOOL_NAMES
     assert batched["ok"] is False
     assert "unknown batch tool" in batched["errors"][0]["message"]
+
+
+def test_project_context_is_exposed_dispatched_and_batch_safe(config, workspace_dir) -> None:
+    (workspace_dir / "README.md").write_text("context\n", encoding="utf-8")
+    (workspace_dir / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+    server = WorkspaceBridgeServer(config)
+
+    response = server.dispatch(
+        "req_project_context",
+        "wb_project_context",
+        {
+            "root": "workspace",
+            "return_mode": "summary",
+            "max_recent_files": 5,
+            "max_structure_entries": 10,
+        },
+    )
+    batched = server.dispatch(
+        "req_project_context_batch",
+        "wb_batch",
+        {
+            "mode": "parallel",
+            "stop_on_error": False,
+            "return_mode": "summary",
+            "operations": [
+                {
+                    "id": "context",
+                    "tool": "wb_project_context",
+                    "arguments": {"root": "workspace"},
+                }
+            ],
+        },
+    )
+
+    assert "wb_project_context" in TOOL_NAMES
+    assert response["ok"] is True
+    assert response["result"]["context_version"].startswith("ctx_")
+    assert batched["ok"] is True
+    assert batched["result"]["counts"]["succeeded"] == 1

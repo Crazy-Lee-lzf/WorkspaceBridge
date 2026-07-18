@@ -12,6 +12,7 @@ All notable changes to WorkspaceBridge are documented here.
 - Compact `full`, `summary`, `tail`, and `errors` output modes for process, Shell, text search, project inspection, and Git diff tools.
 - `wb_wait_job` for condition-based background-job waiting with separate job-timeout and wait-timeout semantics.
 - `wb_run_workflow` with fixed `project-preflight`, `verify-changes`, and `git-preflight` templates.
+- `wb_project_context` for bounded live project snapshots with Git state, languages, build systems, instruction documents, structure, recent files, and a deterministic context version.
 - Process-identity-aware lifecycle management, dynamic readiness checks, and `health.cmd` with a PowerShell fallback wrapper.
 - A repeatable local MCP benchmark for direct calls, sequential batches, and parallel batches.
 

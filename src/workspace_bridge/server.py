@@ -25,6 +25,7 @@ from .batch import BatchExecutor
 from .config import Config, load_config
 from .jobs import JobManager
 from .output import RETURN_MODES
+from .project_context import ProjectContextTools
 from .schemas import ErrorCode, JobStatus
 from .security.guards import PathGuard
 from .tools.archive import ArchiveTools
@@ -44,6 +45,7 @@ TOOL_DEFINITIONS = [
     {"name": "wb_list_processes", "description": "List processes ordered by CPU and memory usage.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}},
     {"name": "wb_list_ports", "description": "List local listening TCP and UDP ports.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wb_run_workflow", "description": "Run one fixed built-in project workflow without accepting arbitrary workflow definitions.", "inputSchema": {"type": "object", "properties": {"workflow": {"type": "string", "enum": ["project-preflight", "verify-changes", "git-preflight"]}, "root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "tail_chars": {"type": "integer", "minimum": 1, "default": 4000}, "timeout_sec": {"type": "integer", "minimum": 1, "default": 300}, "run_ruff": {"type": "boolean", "default": True}, "run_pytest": {"type": "boolean", "default": True}, "include_doctor": {"type": "boolean", "default": False}}, "required": ["workflow"]}},
+    {"name": "wb_project_context", "description": "Build a bounded live project-context snapshot with a deterministic context version.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "return_mode": {"type": "string", "enum": ["full", "summary", "tail", "errors"], "default": "summary"}, "preview_chars": {"type": "integer", "minimum": 1, "maximum": 4000, "default": 1000}, "max_recent_files": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}, "max_structure_entries": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}}},
     {"name": "wb_batch", "description": "Execute multiple existing WorkspaceBridge tools in one request without bypassing validation or audit.", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sequential", "parallel"], "default": "sequential"}, "stop_on_error": {"type": "boolean", "default": True}, "return_mode": {"type": "string", "enum": ["summary", "errors", "full"], "default": "summary"}, "operations": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object", "default": {}}}, "required": ["id", "tool"]}}}, "required": ["operations"]}},
 
     {"name": "wb_list_directory", "description": "List directory entries inside an allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string", "default": ""}, "max_entries": {"type": "integer"}}}},
@@ -91,6 +93,7 @@ class WorkspaceBridgeServer:
         self.process_tools = ProcessTools(config, self.audit)
         self.git_tools = GitTools(config, self.audit)
         self.archive_tools = ArchiveTools(config, self.audit)
+        self.project_context_tools = ProjectContextTools(config, self.audit)
         self.job_manager = JobManager(
             job_dir=config.state.job_dir,
             max_parallel=config.execution.max_parallel_jobs,
@@ -152,6 +155,14 @@ class WorkspaceBridgeServer:
                 result = self.batch_executor.execute(request_id, params)
             elif tool_name == "wb_run_workflow":
                 result = self.workflow_runner.run(request_id, params)
+            elif tool_name == "wb_project_context":
+                result = self.project_context_tools.project_context(
+                    request_id, root, params.get("path", ""),
+                    params.get("return_mode", "summary"),
+                    params.get("preview_chars", 1000),
+                    params.get("max_recent_files", 20),
+                    params.get("max_structure_entries", 100),
+                )
             elif tool_name == "wb_list_directory":
                 result = self.file_tools.list_directory(request_id, root, params.get("path", ""), params.get("max_entries"))
             elif tool_name == "wb_read_file":
@@ -272,6 +283,7 @@ class WorkspaceBridgeServer:
                     "wb_inspect_project",
                     "wb_git_diff",
                     "wb_run_workflow",
+                    "wb_project_context",
                 ],
             },
             "tools": TOOL_NAMES,
@@ -403,7 +415,7 @@ def create_server(config: Config) -> Server:
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
-        if name in {"wb_wait_job", "wb_run_workflow"}:
+        if name in {"wb_wait_job", "wb_run_workflow", "wb_project_context"}:
             result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
         else:
             result = bridge.dispatch(request_id, name, arguments or {})
