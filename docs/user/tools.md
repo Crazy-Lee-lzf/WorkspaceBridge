@@ -1,6 +1,6 @@
 # 工具与常见用途
 
-WorkspaceBridge 当前公开 34 个 `wb_*` 工具。
+WorkspaceBridge 当前公开 35 个 `wb_*` 工具。
 
 ## 系统检查
 
@@ -93,10 +93,42 @@ WorkspaceBridge 当前公开 34 个 `wb_*` 工具。
 - `wb_read_file_range`
 - `wb_write_file`
 - `wb_apply_patch`
+- `wb_apply_changes`
 - `wb_copy_path`
 - `wb_move_path`
 - `wb_delete_path`
 - `wb_restore_deleted`
+
+
+### 多文件事务写入
+
+`wb_apply_changes` 可在同一 Root 内一次处理最多 20 个 `write` 或 `patch`。服务端先完成全部路径、权限、编码、补丁、文件大小和 `expected_sha256` 预检；只有所有变更均通过后才开始写入。事务结果不返回文件正文，只返回旧/新哈希、大小、是否实际变化以及快照路径。
+
+```json
+{
+  "root": "test-workspace",
+  "dry_run": false,
+  "changes": [
+    {
+      "id": "config",
+      "operation": "write",
+      "path": "config/example.toml",
+      "content": "enabled = true\n",
+      "encoding": "utf-8",
+      "expected_sha256": "..."
+    },
+    {
+      "id": "source",
+      "operation": "patch",
+      "path": "src/main.py",
+      "patch_content": "@@ -1 +1 @@\n-old\n+new\n",
+      "expected_sha256": "..."
+    }
+  ]
+}
+```
+
+`dry_run=true` 只返回预检结果，不创建文件、目录或快照。正式执行时，已存在且发生变化的文件会先复制到事务备份目录；任一后续写入失败时，已应用的文件会按逆序恢复，新建文件会删除，新建的空目录会尽量清理。若回滚本身失败，工具返回 `TRANSACTION_FAILED` 并在错误信息中列出回滚问题。事务总内容默认最多 100MB，同时仍受单文件写入上限约束。`wb_apply_changes` 不允许嵌入 `wb_batch`，避免把一个原子事务放入更大的非事务批处理中。
 
 ### 一次读取多个文件
 

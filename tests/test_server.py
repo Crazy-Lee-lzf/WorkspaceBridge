@@ -1,6 +1,7 @@
 import sys
 
 from workspace_bridge.server import TOOL_NAMES, WorkspaceBridgeServer, create_server
+from workspace_bridge.transactions import FileTransactionError
 
 
 def test_capabilities_are_local_only(config) -> None:
@@ -214,3 +215,73 @@ def test_project_context_is_exposed_dispatched_and_batch_safe(config, workspace_
     assert response["result"]["context_version"].startswith("ctx_")
     assert batched["ok"] is True
     assert batched["result"]["counts"]["succeeded"] == 1
+
+
+def test_apply_changes_is_exposed_dispatched_and_excluded_from_batch(config, workspace_dir) -> None:
+    server = WorkspaceBridgeServer(config)
+    response = server.dispatch(
+        "req_apply_changes",
+        "wb_apply_changes",
+        {
+            "root": "workspace",
+            "changes": [
+                {
+                    "operation": "write",
+                    "path": "transaction.txt",
+                    "content": "transaction\n",
+                }
+            ],
+        },
+    )
+    batched = server.dispatch(
+        "req_apply_changes_batch",
+        "wb_batch",
+        {
+            "operations": [
+                {
+                    "id": "transaction",
+                    "tool": "wb_apply_changes",
+                    "arguments": {
+                        "root": "workspace",
+                        "changes": [
+                            {
+                                "operation": "write",
+                                "path": "nested.txt",
+                                "content": "nested",
+                            }
+                        ],
+                    },
+                }
+            ]
+        },
+    )
+
+    assert "wb_apply_changes" in TOOL_NAMES
+    assert response["ok"] is True
+    assert response["result"]["status"] == "succeeded"
+    assert (workspace_dir / "transaction.txt").read_text(encoding="utf-8") == "transaction\n"
+    assert batched["ok"] is False
+    assert "unknown batch tool" in batched["errors"][0]["message"]
+    assert server._capabilities()["limits"]["max_apply_changes"] == 20
+
+
+def test_apply_changes_transaction_failure_maps_stable_error(config, monkeypatch) -> None:
+    server = WorkspaceBridgeServer(config)
+
+    def fail(*args, **kwargs):
+        raise FileTransactionError("Transaction txn_test failed and rollback succeeded")
+
+    monkeypatch.setattr(server.transaction_tools, "apply_changes", fail)
+    response = server.dispatch(
+        "req_transaction_failure",
+        "wb_apply_changes",
+        {
+            "root": "workspace",
+            "changes": [
+                {"operation": "write", "path": "target.txt", "content": "value"}
+            ],
+        },
+    )
+
+    assert response["ok"] is False
+    assert response["errors"][0]["code"] == "TRANSACTION_FAILED"

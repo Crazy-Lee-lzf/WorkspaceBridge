@@ -33,6 +33,7 @@ from .tools.files import FileTools
 from .tools.git_tools import GitTools
 from .tools.process import ProcessTools
 from .tools.search import SearchTools
+from .transactions import FileTransactionError, FileTransactionTools
 from .workflows import WorkflowRunner
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ TOOL_DEFINITIONS = [
     {"name": "wb_read_file_range", "description": "Read a 1-based inclusive line range from a UTF-8 text file.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1, "default": 1}, "end_line": {"type": "integer", "minimum": 1}, "max_chars": {"type": "integer", "minimum": 1}}, "required": ["path"]}},
     {"name": "wb_write_file", "description": "Atomically write a file, optionally checking its previous SHA-256.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "content": {"type": "string"}, "encoding": {"type": "string", "enum": ["utf-8", "hex", "base64"], "default": "utf-8"}, "expected_sha256": {"type": "string"}}, "required": ["path", "content"]}},
     {"name": "wb_apply_patch", "description": "Apply a unified diff patch to one file.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}, "patch_content": {"type": "string"}, "expected_sha256": {"type": "string"}}, "required": ["path", "patch_content"]}},
+    {"name": "wb_apply_changes", "description": "Preflight and transactionally apply up to 20 file writes or patches with rollback on failure.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "dry_run": {"type": "boolean", "default": False}, "changes": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"id": {"type": "string", "maxLength": 64}, "operation": {"type": "string", "enum": ["write", "patch"]}, "path": {"type": "string"}, "content": {"type": "string"}, "encoding": {"type": "string", "enum": ["utf-8", "hex", "base64"], "default": "utf-8"}, "patch_content": {"type": "string"}, "expected_sha256": {"type": "string"}}, "required": ["operation", "path"]}}}, "required": ["changes"]}},
     {"name": "wb_copy_path", "description": "Copy a file or directory inside one allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}},
     {"name": "wb_move_path", "description": "Move or rename a file or directory inside one allowed root.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}},
     {"name": "wb_delete_path", "description": "Delete a path. By default it is moved to recoverable trash.", "inputSchema": {"type": "object", "properties": {"root": {"type": "string", "default": "workspace"}, "path": {"type": "string"}}, "required": ["path"]}},
@@ -94,6 +96,7 @@ class WorkspaceBridgeServer:
         self.git_tools = GitTools(config, self.audit)
         self.archive_tools = ArchiveTools(config, self.audit)
         self.project_context_tools = ProjectContextTools(config, self.audit)
+        self.transaction_tools = FileTransactionTools(config, self.audit)
         self.job_manager = JobManager(
             job_dir=config.state.job_dir,
             max_parallel=config.execution.max_parallel_jobs,
@@ -105,7 +108,9 @@ class WorkspaceBridgeServer:
         self.workflow_runner = WorkflowRunner(config, self.audit, self.dispatch)
         self.batch_executor = BatchExecutor(
             dispatch=self.dispatch,
-            allowed_tools=set(TOOL_NAMES) - {"wb_batch", "wb_wait_job", "wb_run_workflow"},
+            allowed_tools=set(TOOL_NAMES) - {
+                "wb_batch", "wb_wait_job", "wb_run_workflow", "wb_apply_changes"
+            },
             max_parallel=config.execution.max_parallel_jobs,
             max_output_chars=config.execution.max_stdout_chars,
         )
@@ -175,6 +180,10 @@ class WorkspaceBridgeServer:
                 result = self.file_tools.write_file(request_id, root, params["path"], params["content"], params.get("encoding", "utf-8"), params.get("expected_sha256", ""))
             elif tool_name == "wb_apply_patch":
                 result = self.file_tools.apply_patch(request_id, root, params["path"], params["patch_content"], params.get("expected_sha256", ""))
+            elif tool_name == "wb_apply_changes":
+                result = self.transaction_tools.apply_changes(
+                    request_id, root, params["changes"], params.get("dry_run", False)
+                )
             elif tool_name == "wb_copy_path":
                 result = self.file_tools.copy_path(request_id, root, params["source"], params["destination"])
             elif tool_name == "wb_move_path":
@@ -233,6 +242,11 @@ class WorkspaceBridgeServer:
                 raise ValueError(f"Unknown tool: {tool_name}")
 
             return self._ok(tool_name, result, request_id, int((time.time() - started) * 1000))
+        except FileTransactionError as exc:
+            return self._error(
+                tool_name, ErrorCode.TRANSACTION_FAILED, str(exc), request_id,
+                int((time.time() - started) * 1000),
+            )
         except ValueError as exc:
             message = str(exc)
             lowered = message.lower()
@@ -298,6 +312,8 @@ class WorkspaceBridgeServer:
                 "max_wait_job_sec": self.config.execution.max_timeout_sec,
                 "max_batch_operations": BatchExecutor.MAX_OPERATIONS,
                 "max_read_files": FileTools.MAX_MULTI_READ_FILES,
+                "max_apply_changes": FileTransactionTools.MAX_CHANGES,
+                "max_transaction_mb": FileTransactionTools.MAX_TOTAL_MB,
                 "snapshot_before_write": self.config.policy.snapshot_before_write,
                 "trash_instead_of_delete": self.config.policy.trash_instead_of_delete,
             },
@@ -415,7 +431,9 @@ def create_server(config: Config) -> Server:
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         request_id = f"req_{uuid.uuid4().hex[:12]}"
-        if name in {"wb_wait_job", "wb_run_workflow", "wb_project_context"}:
+        if name in {
+            "wb_wait_job", "wb_run_workflow", "wb_project_context", "wb_apply_changes"
+        }:
             result = await asyncio.to_thread(bridge.dispatch, request_id, name, arguments or {})
         else:
             result = bridge.dispatch(request_id, name, arguments or {})
