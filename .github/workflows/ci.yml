@@ -51,5 +51,5 @@ jobs:
           python -m venv .ci-venv
           $wheel = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           & .\.ci-venv\Scripts\python.exe -m pip install $wheel
-          & .\.ci-venv\Scripts\python.exe -c "import workspace_bridge; assert workspace_bridge.__version__ == '0.2.0b1'"
+          & .\.ci-venv\Scripts\python.exe -c "import workspace_bridge; assert workspace_bridge.__version__ == '0.2.0b2'"
           & .\.ci-venv\Scripts\workspace-bridge.exe --help

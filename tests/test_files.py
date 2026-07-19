@@ -28,10 +28,16 @@ def test_copy_move_delete_and_restore(config, workspace_dir: Path) -> None:
     tools.write_file("req_write", "workspace", "source.txt", "data")
     tools.copy_path("req_copy", "workspace", "source.txt", "copy.txt")
     tools.move_path("req_move", "workspace", "copy.txt", "moved.txt")
-    tools.delete_path("req_delete", "workspace", "moved.txt")
+    deleted = tools.delete_path("req_delete", "workspace", "moved.txt")
+    assert deleted["trash_id"].startswith("trash:")
+    assert "trash_path" not in deleted
     assert not (workspace_dir / "moved.txt").exists()
     restored = tools.restore_deleted("req_restore", str(workspace_dir / "moved.txt"))
     assert restored["restored"] is True
+    assert restored["trash_id"] == deleted["trash_id"]
+    assert restored["root"] == "workspace"
+    assert restored["path"] == "moved.txt"
+    assert str(workspace_dir) not in str(restored)
     assert (workspace_dir / "moved.txt").read_text(encoding="utf-8") == "data"
 
 
@@ -101,3 +107,14 @@ def test_read_files_rejects_unknown_root(config) -> None:
     tools = FileTools(config, AuditLogger(config.state.database))
     with pytest.raises(ValueError, match="Unknown root"):
         tools.read_files("req_bad_root", "missing-root", ["a.txt"])
+
+def test_delete_rejects_read_only_root(config, workspace_dir: Path) -> None:
+    target = workspace_dir / "read-only.txt"
+    target.write_text("keep", encoding="utf-8")
+    config.roots[0].permission = "read-only"
+    tools = FileTools(config, AuditLogger(config.state.database))
+
+    with pytest.raises(ValueError, match="not writable"):
+        tools.delete_path("req_read_only_delete", "workspace", "read-only.txt")
+
+    assert target.read_text(encoding="utf-8") == "keep"

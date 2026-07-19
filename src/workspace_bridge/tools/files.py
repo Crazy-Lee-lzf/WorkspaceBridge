@@ -501,7 +501,7 @@ class FileTools:
         return {"source": source, "destination": destination, "moved": True}
 
     def delete_path(self, request_id: str, root: str, path: str) -> dict:
-        real = self.guard.resolve(root, path)
+        real = self.guard.validate_write(root, path)
         if not os.path.exists(real):
             raise ValueError(f"Path not found: {path}")
 
@@ -514,13 +514,18 @@ class FileTools:
             )
             trash_path = os.path.join(trash_dir, trash_name)
             shutil.move(real, trash_path)
-            self.audit.log_deleted_item(request_id, real, trash_path, root, path)
+            deleted_id = self.audit.log_deleted_item(request_id, real, trash_path, root, path)
             self.audit.log_file_change(
                 request_id, root, path, "delete", old_hash=old_hash,
             )
             self.audit.log_tool_call(request_id, "wb_delete_path", root=root,
                                      relative_path=path, risk_level="high")
-            return {"path": path, "deleted": True, "trash_path": trash_path, "recoverable": True}
+            return {
+                "path": path,
+                "deleted": True,
+                "trash_id": f"trash:{deleted_id}",
+                "recoverable": True,
+            }
         else:
             if os.path.isdir(real):
                 shutil.rmtree(real)
@@ -602,4 +607,9 @@ class FileTools:
             if os.path.exists(real_original) and not resolved_trash.exists():
                 shutil.move(real_original, str(resolved_trash))
             raise
-        return {"restored": True, "path": original_path}
+        return {
+            "restored": True,
+            "trash_id": f"trash:{deleted_id}",
+            "root": root,
+            "path": relative_path,
+        }

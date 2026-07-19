@@ -79,6 +79,25 @@ class ProcessTools:
         self.guard = PathGuard(config)
         self.result_store = result_store
 
+    def require_process_allowed(self, root: str) -> None:
+        """Validate that executable process launch is permitted for one root."""
+        root_cfg = self.config.get_root_by_name(root)
+        if root_cfg is None:
+            raise ValueError(f"Unknown root: {root}")
+        if not root_cfg.allow_process:
+            raise ValueError(f"Process execution not allowed on root '{root}'")
+
+    def require_shell_allowed(self, root: str) -> None:
+        """Validate global and per-root shell policy before launching a shell."""
+        if not self.config.policy.shell_enabled:
+            raise ValueError("Shell execution is disabled in configuration")
+        root_cfg = self.config.get_root_by_name(root)
+        if root_cfg is None:
+            raise ValueError(f"Unknown root: {root}")
+        if not root_cfg.allow_shell:
+            raise ValueError(f"Shell execution not allowed on root '{root}'")
+        self.require_process_allowed(root)
+
     def _environment(self, work_dir: str, overrides: Optional[dict] = None) -> dict[str, str]:
         keys = _WINDOWS_ENV_KEYS if os.name == "nt" else _POSIX_ENV_KEYS
         env = {key: value for key in keys if (value := os.environ.get(key)) is not None}
@@ -111,11 +130,7 @@ class ProcessTools:
                 self.config.execution.max_stderr_chars,
             ),
         )
-        root_cfg = self.config.get_root_by_name(root)
-        if root_cfg is None:
-            raise ValueError(f"Unknown root: {root}")
-        if not root_cfg.allow_process:
-            raise ValueError(f"Process execution not allowed on root '{root}'")
+        self.require_process_allowed(root)
 
         work_dir = self.guard.resolve(root, cwd or ".")
         if not os.path.isdir(work_dir):
@@ -243,13 +258,7 @@ class ProcessTools:
                   cwd: str = "", timeout_sec: int = 120,
                   return_mode: str = "full",
                   tail_chars: int = DEFAULT_TAIL_CHARS) -> dict:
-        if not self.config.policy.shell_enabled:
-            raise ValueError("Shell execution is disabled in configuration")
-        root_cfg = self.config.get_root_by_name(root)
-        if root_cfg is None:
-            raise ValueError(f"Unknown root: {root}")
-        if not root_cfg.allow_shell:
-            raise ValueError(f"Shell execution not allowed on root '{root}'")
+        self.require_shell_allowed(root)
 
         allowed, reason = audit_command(command)
         if not allowed:

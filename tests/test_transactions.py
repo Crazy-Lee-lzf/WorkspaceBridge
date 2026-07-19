@@ -7,6 +7,7 @@ import pytest
 
 from workspace_bridge.audit import AuditLogger
 from workspace_bridge.security.guards import sha256_file
+from workspace_bridge.server import WorkspaceBridgeServer
 from workspace_bridge.transactions import FileTransactionError, FileTransactionTools
 
 
@@ -52,14 +53,44 @@ def test_apply_changes_writes_and_patches_atomically(config, workspace_dir: Path
     }
     assert first.read_text(encoding="utf-8") == "alpha\ngamma\n"
     assert (workspace_dir / "nested" / "second.txt").read_text(encoding="utf-8") == "second\n"
-    assert result["changes"][0]["snapshot_path"]
+    snapshot_id = result["changes"][0]["snapshot_id"]
+    assert result["changes"][0]["snapshot_available"] is True
+    assert "snapshot_path" not in result["changes"][0]
 
     with sqlite3.connect(config.state.database) as connection:
-        operations = [row[0] for row in connection.execute(
-            "SELECT operation FROM file_changes WHERE request_id = ? ORDER BY id",
+        rows = list(connection.execute(
+            "SELECT operation, snapshot_path FROM file_changes WHERE request_id = ? ORDER BY id",
             ("req_transaction",),
-        )]
-    assert operations == ["transaction_patch", "transaction_write"]
+        ))
+    assert [row[0] for row in rows] == ["transaction_patch", "transaction_write"]
+    snapshot_path = Path(rows[0][1])
+    assert snapshot_path.is_file()
+    assert snapshot_path.is_relative_to(Path(config.state.trash_dir) / "snapshots")
+
+    server = WorkspaceBridgeServer(config)
+    detail = server.dispatch(
+        "req_transaction_snapshot_detail",
+        "wb_get_recovery_item",
+        {"item_id": snapshot_id},
+    )
+    assert detail["ok"] is True
+    assert detail["result"]["item"]["status"] == "active"
+    preview = server.dispatch(
+        "req_transaction_snapshot_preview",
+        "wb_restore_snapshot",
+        {"snapshot_id": snapshot_id},
+    )
+    restored = server.dispatch(
+        "req_transaction_snapshot_restore",
+        "wb_restore_snapshot",
+        {
+            "snapshot_id": snapshot_id,
+            "dry_run": False,
+            "expected_current_sha256": preview["result"]["current_sha256"],
+        },
+    )
+    assert restored["ok"] is True
+    assert first.read_text(encoding="utf-8") == "alpha\nbeta\n"
 
 
 def test_apply_changes_dry_run_does_not_modify_files(config, workspace_dir: Path) -> None:

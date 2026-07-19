@@ -69,7 +69,8 @@ class FileTransactionTools:
             }
 
         changed = [item for item in prepared if item["changed"]]
-        backup_root = Path(self.config.state.trash_dir) / "transactions" / transaction_id
+        backup_category = "snapshots" if self.config.policy.snapshot_before_write else "transactions"
+        backup_root = Path(self.config.state.trash_dir) / backup_category / transaction_id
         created_directories: list[str] = []
         applied: list[dict] = []
         cleanup_warning = None
@@ -85,9 +86,7 @@ class FileTransactionTools:
                     raise OSError(f"post-write hash mismatch for {item['path']}")
         except Exception as exc:
             rollback_errors = self._rollback(applied, created_directories)
-            if not rollback_errors and (
-                not self.config.policy.snapshot_before_write or not applied
-            ):
+            if not rollback_errors:
                 shutil.rmtree(backup_root, ignore_errors=True)
             rollback_status = "failed" if rollback_errors else "succeeded"
             self.audit.log_tool_call(
@@ -114,9 +113,8 @@ class FileTransactionTools:
 
         for item in prepared:
             snapshot_path = item.get("backup_path") if self.config.policy.snapshot_before_write else None
-            item["snapshot_path"] = snapshot_path
             if item["changed"]:
-                self.audit.log_file_change(
+                change_id = self.audit.log_file_change(
                     request_id,
                     root,
                     item["path"],
@@ -125,6 +123,8 @@ class FileTransactionTools:
                     new_hash=item["new_sha256"],
                     snapshot_path=snapshot_path,
                 )
+                if snapshot_path:
+                    item["snapshot_id"] = f"snapshot:{change_id}"
         self.audit.log_tool_call(
             request_id,
             "wb_apply_changes",
@@ -144,7 +144,7 @@ class FileTransactionTools:
                 "available": any(item.get("backup_path") for item in prepared),
                 "used": False,
             },
-            "backup_cleanup_warning": cleanup_warning,
+            "backup_cleanup_failed": cleanup_warning is not None,
             "changes": [self._public_change(item) for item in prepared],
         }
 
@@ -231,6 +231,7 @@ class FileTransactionTools:
                     "new_sha256": new_sha256,
                     "changed": old_sha256 != new_sha256,
                     "backup_path": None,
+                    "snapshot_id": None,
                 }
             )
         return prepared, total_bytes
@@ -392,6 +393,7 @@ class FileTransactionTools:
             "new_sha256": item["new_sha256"],
             "changed": item["changed"],
         }
-        if item.get("snapshot_path"):
-            result["snapshot_path"] = item["snapshot_path"]
+        if item.get("snapshot_id"):
+            result["snapshot_id"] = item["snapshot_id"]
+            result["snapshot_available"] = True
         return result

@@ -1,6 +1,6 @@
 [project]
 name = "workspace-bridge"
-version = "0.2.0b1"
+version = "0.2.0b2"
 description = "Secure MCP bridge for ChatGPT-controlled local development workspaces"
 requires-python = ">=3.11"
 readme = "README.md"

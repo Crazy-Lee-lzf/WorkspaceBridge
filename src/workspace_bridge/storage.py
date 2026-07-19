@@ -547,12 +547,19 @@ class StorageManager:
         self.task_manager.forget_task(entry.task_id)
 
     def _delete_entry(self, entry: StorageEntry, request_id: str) -> None:
+        snapshot_paths: list[str] = []
+        if entry.category == "snapshots":
+            for path in entry.paths:
+                if path.is_dir() and not path.is_symlink():
+                    snapshot_paths.extend(
+                        str(child) for child in path.rglob("*") if child.is_file()
+                    )
+                else:
+                    snapshot_paths.append(str(path))
         for path in entry.paths:
             self._delete_path(path)
         if entry.category == "snapshots":
-            self.audit.remove_snapshot_records(
-                [str(path) for path in entry.paths], request_id=request_id
-            )
+            self.audit.remove_snapshot_records(snapshot_paths, request_id=request_id)
         elif entry.category == "trash":
             self.audit.remove_deleted_records(
                 [str(path) for path in entry.paths], request_id=request_id

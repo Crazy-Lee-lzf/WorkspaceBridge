@@ -536,6 +536,8 @@ class WorkspaceBridgeServer:
                 code = ErrorCode.DANGEROUS_COMMAND
             elif "conflict" in lowered or "sha256" in lowered:
                 code = ErrorCode.FILE_CONFLICT
+            elif "shell execution is disabled" in lowered:
+                code = ErrorCode.PATH_NOT_ALLOWED
             elif "disabled" in lowered:
                 code = ErrorCode.GIT_DISABLED
             else:
@@ -849,9 +851,9 @@ class WorkspaceBridgeServer:
 
     def _start_job(self, params: dict, task_id: str | None = None) -> dict:
         root = params.get("root", "workspace")
-        work_dir = self.guard.resolve(root, params.get("cwd", "") or ".")
         command = params["command"]
         if isinstance(command, str):
+            self.process_tools.require_shell_allowed(root)
             allowed, reason = audit_command(command)
             if not allowed:
                 raise ValueError(f"Command rejected: {reason}")
@@ -864,6 +866,7 @@ class WorkspaceBridgeServer:
             else:
                 cmd = [shell, "-lc", command]
         elif isinstance(command, dict) and isinstance(command.get("executable"), str):
+            self.process_tools.require_process_allowed(root)
             args = command.get("args", [])
             if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
                 raise ValueError("command.args must be an array of strings")
@@ -871,6 +874,7 @@ class WorkspaceBridgeServer:
         else:
             raise ValueError("command must be a shell string or {executable, args}")
 
+        work_dir = self.guard.resolve(root, params.get("cwd", "") or ".")
         environment = self.process_tools._environment(work_dir, params.get("env"))
         job_id = self.job_manager.start_job(
             cmd, root=root, cwd=work_dir, env=environment,

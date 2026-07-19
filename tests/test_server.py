@@ -558,3 +558,42 @@ def test_task_wait_and_cancel_are_excluded_from_batch_and_missing_task_has_code(
     )
     assert missing["ok"] is False
     assert missing["errors"][0]["code"] == "TASK_NOT_FOUND"
+
+def test_start_job_respects_process_and_shell_policies(config) -> None:
+    config.roots[0].allow_process = False
+    server = WorkspaceBridgeServer(config)
+    process = server.dispatch(
+        "req_job_process_denied",
+        "wb_start_job",
+        {
+            "root": "workspace",
+            "command": {
+                "executable": sys.executable,
+                "args": ["-c", "print('must-not-run')"],
+            },
+        },
+    )
+    assert process["ok"] is False
+    assert process["errors"][0]["code"] == "PATH_NOT_ALLOWED"
+
+    config.roots[0].allow_process = True
+    config.policy.shell_enabled = False
+    server = WorkspaceBridgeServer(config)
+    globally_disabled = server.dispatch(
+        "req_job_shell_disabled",
+        "wb_start_job",
+        {"root": "workspace", "command": "echo must-not-run"},
+    )
+    assert globally_disabled["ok"] is False
+    assert globally_disabled["errors"][0]["code"] == "PATH_NOT_ALLOWED"
+
+    config.policy.shell_enabled = True
+    config.roots[0].allow_shell = False
+    server = WorkspaceBridgeServer(config)
+    root_disabled = server.dispatch(
+        "req_job_root_shell_denied",
+        "wb_start_job",
+        {"root": "workspace", "command": "echo must-not-run"},
+    )
+    assert root_disabled["ok"] is False
+    assert root_disabled["errors"][0]["code"] == "PATH_NOT_ALLOWED"

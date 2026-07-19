@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_release_version_metadata_is_consistent() -> None:
     with (ROOT / "pyproject.toml").open("rb") as handle:
         project = tomllib.load(handle)["project"]
-    assert project["version"] == "0.2.0b1"
+    assert project["version"] == "0.2.0b2"
     assert __version__ == project["version"]
     assert isinstance(project["dependencies"], list) and project["dependencies"]
     assert project["urls"]["Repository"].endswith("/WorkspaceBridge")

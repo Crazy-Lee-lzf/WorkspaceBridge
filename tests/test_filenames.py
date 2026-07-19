@@ -44,7 +44,8 @@ def test_batch_default_archive_name_uses_safe_child_request_id(config, workspace
     assert operation["status"] == "succeeded"
     name = operation["response"]["result"]["name"]
     assert ":" not in name
-    assert Path(operation["response"]["result"]["path"]).is_file()
+    assert "path" not in operation["response"]["result"]
+    assert (Path(config.state.artifact_dir) / name).is_file()
 
 
 def test_batch_overwrite_snapshot_uses_safe_child_request_id(config, workspace_dir) -> None:
@@ -119,7 +120,14 @@ def test_delete_compensation_uses_safe_child_request_id(config, workspace_dir) -
     assert response["ok"] is True
     verify = next(item for item in response["result"]["operations"] if item["id"] == "verify")
     assert verify["compensation"]["status"] == "succeeded"
-    trash_path = Path(verify["compensation"]["response"]["result"]["trash_path"])
-    assert trash_path.is_file()
-    assert ":" not in trash_path.name
+    delete_result = verify["compensation"]["response"]["result"]
+    assert "trash_path" not in delete_result
+    assert delete_result["trash_id"].startswith("trash:")
+    recovery = server.dispatch(
+        "req_delete_compensation_recovery",
+        "wb_get_recovery_item",
+        {"item_id": delete_result["trash_id"]},
+    )
+    assert recovery["ok"] is True
+    assert recovery["result"]["item"]["available"] is True
     assert not (workspace_dir / "delete-me.txt").exists()

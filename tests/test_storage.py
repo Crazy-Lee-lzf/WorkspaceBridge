@@ -320,3 +320,35 @@ def test_job_linked_task_is_retained_until_owning_job_is_cleaned(
     assert jobs.get_status(job_id) is None
     with pytest.raises(ValueError, match="Task not found"):
         tasks.get_task(task_id)
+
+def test_cleanup_removes_nested_transaction_snapshots_and_updates_audit(config) -> None:
+    audit, _, storage = _manager(config)
+    snapshot_dir = Path(config.state.trash_dir) / "snapshots" / "txn_nested"
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = snapshot_dir / "000_value.txt"
+    snapshot.write_text("before", encoding="utf-8")
+    _old(snapshot_dir)
+    _old(snapshot)
+    source_id = audit.log_file_change(
+        "req_nested_snapshot",
+        "workspace",
+        "value.txt",
+        "transaction_write",
+        old_hash="0" * 64,
+        new_hash="1" * 64,
+        snapshot_path=str(snapshot),
+    )
+
+    result = storage.cleanup(
+        "req_nested_cleanup", categories=["snapshots"], dry_run=False
+    )
+
+    assert result["status"] == "succeeded"
+    assert result["deleted_total"] == 1
+    assert not snapshot_dir.exists()
+    with sqlite3.connect(config.state.database) as connection:
+        row = connection.execute(
+            "SELECT snapshot_path, snapshot_removed_request_id FROM file_changes WHERE id = ?",
+            (source_id,),
+        ).fetchone()
+    assert row == (None, "req_nested_cleanup")

@@ -117,7 +117,7 @@ When process or Shell execution is explicitly enabled, callers may still launch 
 
 ## Current version
 
-The current version is `0.2.0-beta.1`. Validate configuration in a non-critical workspace during the beta period.
+The current version is `0.2.0-beta.2`. Validate configuration in a non-critical workspace during the beta period.
 
 ## License
 

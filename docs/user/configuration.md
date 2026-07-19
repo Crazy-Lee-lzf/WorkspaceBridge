@@ -45,8 +45,8 @@ allow_shell = false
 ```
 
 - `read-only` Root 不能写入、移动、删除或解压文件。
-- `allow_process` 只控制显式进程工具。
-- `allow_shell` 默认应为 `false`。
+- `allow_process` 控制前台进程、后台任务和会启动进程的工作流步骤。启用后应视为允许服务账户权限下的任意代码执行；Root 路径限制不是进程沙箱。
+- `allow_shell` 默认应为 `false`；字符串后台任务与 Shell 工具还必须同时满足全局 `shell_enabled=true`、Root 的 `allow_shell=true` 和 `allow_process=true`。
 - 可写子 Root 可以位于只读总览 Root 内；权限按调用中选定的 Root 独立判断。
 
 修改 Root 后需重启服务，并刷新 ChatGPT 中的应用连接：
@@ -72,7 +72,7 @@ allow_process = true
 allow_shell = true
 ```
 
-全局 `shell_enabled` 或 Root 级 `allow_shell` 任一为 `false`，Shell 调用都会被拒绝。优先使用参数化进程工具，避免不必要的 Shell 字符串。
+全局 `shell_enabled`、Root 级 `allow_shell` 或 `allow_process` 任一为 `false`，Shell 工具和字符串后台任务都会被拒绝。参数化进程工具不会经过 Shell 字符串审计，但仍可启动 Python、PowerShell、CMD 或任意可执行文件，因此同样必须按任意代码执行权限管理。可靠隔离应依靠独立低权限系统账户和 NTFS ACL，而不是命令黑名单。
 
 ## 执行和资源限制
 
