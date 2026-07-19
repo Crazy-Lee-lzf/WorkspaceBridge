@@ -14,18 +14,18 @@ control_plane:
 log:
   level: info
   format: json
-  file: E:/codex/workspace-bridge/data/logs/tunnel-client.ndjson
+  file: ./data/logs/tunnel-client.ndjson
 
 health:
   listen_addr: 127.0.0.1:27690
-  url_file: E:/codex/workspace-bridge/data/tunnel-client-health.url
+  url_file: ./data/tunnel-client-health.url
 
 admin_ui:
   open_browser: false
   log_buffer_events: 1000
 
 process:
-  pid_file: E:/codex/workspace-bridge/data/tunnel-client.pid
+  pid_file: ./data/tunnel-client.pid
 
 mcp:
   server_urls:

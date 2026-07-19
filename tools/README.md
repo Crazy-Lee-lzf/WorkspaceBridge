@@ -1,11 +1,11 @@
-# Tunnel Client 可执行文件
+# Tools
 
-> **AI 生成项目：** 本项目主要由 AI 在人工需求指导与审核下生成。涉及安全、权限、Shell 或进程执行时，请在使用前自行审查源码与配置。
-
-将下载的 OpenAI Tunnel Client 可执行文件放在这里：
+将 OpenAI Tunnel Client 放置为：
 
 ```text
-E:\codex\workspace-bridge\tools\tunnel-client.exe
+tools\tunnel-client.exe
 ```
 
-该可执行文件本身已被 Git 忽略。Windows Tunnel 管理脚本也支持从系统 `PATH` 中查找 `tunnel-client.exe`。
+也可以把 `tunnel-client.exe` 所在目录加入系统 `PATH`。管理脚本会优先使用项目内文件，找不到时再从 `PATH` 查找。
+
+Tunnel Client 二进制文件被 Git 忽略，不应提交到仓库或包含在源码 Release 中。

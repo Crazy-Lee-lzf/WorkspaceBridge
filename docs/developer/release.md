@@ -1,38 +1,37 @@
 # 发布与兼容性
 
-## 版本
+## 版本规则
 
-当前候选版本为 `0.2.0-beta.1`，Python 包版本使用对应的 PEP 440 形式 `0.2.0b1`。项目使用语义化版本：
+项目使用语义化版本；Python 包版本使用对应的 PEP 440 表示。
 
-- Patch：错误修复和内部调整，不改变工具契约。
-- Minor：新增向后兼容工具或可选配置。
-- Major：删除/重命名工具、改变输入或响应语义。
+- Patch：错误修复和内部调整，不改变公开工具契约。
+- Minor：新增向后兼容的工具或可选配置。
+- Major：删除或重命名工具，或改变输入、响应和权限语义。
 
-## 语言规范
+公开信息默认中文优先；工具名、参数名、命令、错误码、协议名和代码标识符保留英文。国际用户说明使用独立英文文件或英文摘要。
 
-项目公开信息默认中文优先：
+## 开发与测试
 
-- `README.md`、用户文档、发布说明和更新日志默认使用中文；
-- 面向国际用户时，可提供独立英文文件或在中文正文后附英文摘要；
-- GitHub Release 必须使用中文主说明，允许附英文摘要，不再发布纯英文说明；
-- 工具名、参数名、命令、错误码、协议名称和代码标识符保留原始英文；
-- 已有 `README.en.md` 继续作为独立英文入口。
+```bat
+scripts\windows\install-dev.cmd
+.venv\Scripts\python.exe -m ruff check src tests tools
+.venv\Scripts\python.exe -m pytest -q
+scripts\windows\run.cmd
+```
 
-## 发布检查
+发布候选还应执行：
 
 ```bat
 scripts\windows\doctor.cmd
-.venv\Scripts\python.exe -m ruff check src tests tools
-.venv\Scripts\python.exe -m pytest -q
 scripts\windows\start.cmd
-scripts\windows\status.cmd --json
+scripts\windows\health.cmd
 ```
 
-随后执行真实 MCP 初始化、54 工具列表、能力调用测试，并通过 Tunnel 对已刷新插件执行远程回归。
+随后执行真实 MCP 初始化和代表性回归，确认公开工具列表、运行时版本、Help 目录和当前版本预期一致。若通过 Tunnel 发布，还必须刷新客户端 Schema 并执行远程回归。
 
-## 提交前文件检查
+## 提交前检查
 
-每次 commit、push 或创建 Release 前都必须检查工作区，确认没有把临时文件、日志、密钥、本地配置、缓存、生成产物或无关附件提交到仓库。
+每次 commit、push 或 Release 前检查：
 
 ```bat
 git status --short
@@ -42,46 +41,44 @@ git diff --cached --name-only
 git diff --cached
 ```
 
-提交规则：
+只使用 `git add <明确文件列表>`，禁止使用 `git add .` 或 `git add -A` 无差别暂存。所有未跟踪文件必须确认来源和用途。
 
-1. 只使用 `git add <明确文件列表>` 暂存本次需要提交的文件。
-2. 不使用 `git add .` 或 `git add -A` 进行无差别暂存。
-3. 对每个未跟踪文件确认来源和用途；不需要提交的文件应删除、移动到 Git 忽略目录或加入合适的忽略规则。
-4. 暂存后再次检查 `git status --short`、`git diff --cached --name-only` 和 `git diff --cached`。
-5. 推送前确认本地分支、远端分支和目标标签指向预期提交。
-6. Release 附件必须单独检查文件名、大小、SHA-256 和压缩包内容。
+不得提交：
 
-## 打包
+- `project`、`data`、`.venv`、缓存和日志
+- 本地配置、密钥、令牌或代理凭据
+- 构建目录、生成附件或导入源
+- 与本次变更无关的文件
 
-源码包不得包含：
+## 构建附件
 
-- `.venv`
-- `data`
-- `_import`
-- `project`
-- 本地配置覆盖、密钥或令牌
-- Git 内部对象（除非交付方式明确需要）
-
-发布包应优先从 Git 已跟踪文件生成，并在解压副本上重新执行静态检查、测试和配置加载检查。工作树干净且候选提交确认后运行：
+发布包应从干净的 Git HEAD 和已跟踪文件生成：
 
 ```bat
 .venv\Scripts\python.exe tools\build_release.py
 ```
 
-该脚本使用 `git archive HEAD` 生成源码 ZIP，构建 wheel，并写入 `dist\SHA256SUMS.txt`。源码包只包含已提交文件，因此必须先确认 Release 提交已创建。
+构建结果包括源码 ZIP、wheel 和 `SHA256SUMS.txt`。发布前应检查附件名称、大小、SHA-256、压缩包排除项，并在干净目录或全新虚拟环境中验证安装和 CLI。
 
-## 更新
+## 推送和标签
 
-停止服务，备份 `config` 和 `data`，替换源码后重新运行 `install.cmd`，再执行诊断和测试。运行数据与源码保持分离。
+1. `git fetch origin --prune` 并确认分支未分叉。
+2. 正常 push，禁止强制推送。
+3. 等待 CI 全部通过。
+4. 完成本地和 Tunnel 回归。
+5. 再创建并推送注释标签。
+6. 创建 GitHub Release 并上传经过校验的附件。
 
+已发布标签和 Release 不应被移动、覆盖或重新创建。一次性候选版本步骤应记录在 Issue、Milestone、Release 草稿或 Git 忽略的 `project/` 目录，不写入长期发布文档。
 
-## v0.2.0-beta.1 发布顺序
+## 发布后检查
 
-1. 确认 `config/workspace-bridge.toml` 未被 Git 跟踪，公开模板保持只读且关闭 Shell/进程。
-2. 运行 Ruff、pytest、doctor、健康检查和真实本机 MCP 回归。
-3. 构建源码 ZIP、wheel 和 SHA-256 清单，并在全新虚拟环境安装 wheel 验证 CLI。
-4. `git fetch origin --prune` 后确认分支仅 ahead、没有 diverged，再正常 push，禁止 force-push。
-5. 等待 GitHub Actions Windows/Python 3.11 与 3.12 全部通过。
-6. 刷新 ChatGPT 插件 Schema，确认 54 个工具，再执行远程 Tunnel 回归。
-7. 创建注释标签 `v0.2.0-beta.1`，推送标签并创建 GitHub Pre-release。
-8. Release 附件至少包含源码 ZIP、wheel 和 `SHA256SUMS.txt`。
+- Release 目标提交与标签一致。
+- 附件和 SHA-256 与本地候选一致。
+- 公开工具列表与当前版本预期一致。
+- 安装、启动、健康检查和代表性远程调用通过。
+- Git 工作树保持干净。
+
+## 更新现有安装
+
+停止服务，备份本地 `config` 和 `data`，替换源码后重新运行 `install.cmd`，再执行诊断和健康检查。运行数据与源码保持分离。

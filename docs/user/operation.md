@@ -6,7 +6,7 @@
 scripts\windows\run.cmd
 ```
 
-适合调试。关闭窗口会结束服务。
+适合调试；关闭窗口会结束服务。
 
 ## 后台运行
 
@@ -18,7 +18,30 @@ scripts\windows\stop.cmd
 scripts\windows\restart.cmd
 ```
 
-后台模式会写入 PID 文件。启动、停止和状态检查会核对 PID 对应的命令行与配置文件，避免因 PID 复用误操作其他进程；`health.cmd` 同时检查进程身份、`/healthz` 和 `/readyz`。
+`start.cmd` 会检查 PID、实例命令行、端口占用、`/healthz` 和 `/readyz`，重复执行不会启动第二个相同实例。
+
+## 登录自启
+
+为当前 Windows 用户安装计划任务：
+
+```bat
+scripts\windows\startup-install.cmd
+scripts\windows\startup-status.cmd
+```
+
+任务在用户登录后延迟约 15 秒调用 `start.cmd`。启动结果写入：
+
+```text
+data\logs\startup.log
+```
+
+移除自启：
+
+```bat
+scripts\windows\startup-remove.cmd
+```
+
+自启任务不保存 Tunnel Runtime Key，也不会自动启动 Tunnel Client。
 
 ## 查看日志
 
@@ -27,11 +50,12 @@ scripts\windows\logs.cmd
 scripts\windows\logs.cmd --lines 300
 ```
 
-日志位于：
+主要日志：
 
 ```text
 data\logs\workspace-bridge.log
 data\logs\launcher.log
+data\logs\startup.log
 ```
 
 后台任务日志位于 `data\jobs\<job_id>\`。
@@ -40,9 +64,10 @@ data\logs\launcher.log
 
 ```bat
 scripts\windows\doctor.cmd
+scripts\windows\health.cmd
 ```
 
-诊断内容包括 Python、依赖、工作区、默认 Shell、Git、MCP 端口，以及运行中实例的健康和就绪端点。
+`doctor.cmd` 检查配置、Python、依赖、Root、Shell、Git 和端口；`health.cmd` 检查当前实例身份、健康状态与就绪状态。
 
 ## 卸载环境
 
@@ -50,4 +75,4 @@ scripts\windows\doctor.cmd
 scripts\windows\uninstall.cmd
 ```
 
-该命令停止服务并删除 `.venv`，但默认保留 `data` 中的日志、审计数据库、回收站和任务记录。
+卸载会停止服务、移除登录自启任务并删除 `.venv`，但保留 `data` 中的日志、审计记录、任务、快照和回收站内容。

@@ -6,34 +6,31 @@
 - Python 3.11+
 - 可选：Git
 
-## 安装
-
-打开 CMD：
+## 正式安装
 
 ```bat
 cd /d C:\Tools\WorkspaceBridge
 scripts\windows\install.cmd
 ```
 
-安装脚本会：
+安装脚本会检查 Python、创建 `.venv`、安装运行依赖，并在本地配置不存在时从安全模板创建 `config\workspace-bridge.toml`。已有配置不会被覆盖。
 
-- 检查 Python 版本
-- 创建 `.venv`
-- 安装 WorkspaceBridge 运行依赖
-- 若本地配置不存在，从安全示例复制 `config/workspace-bridge.toml`
-- 运行环境诊断
+如需指定基础 Python：
 
-如果已有 `.venv` 使用 Python 3.10 或更旧版本，安装脚本会重建该虚拟环境。项目源码、配置和运行数据不会因此删除。 新建虚拟环境前，脚本会实际验证候选解释器能否创建 venv 并运行 pip；自动检测失败时可先设置 `WORKSPACEBRIDGE_PYTHON=C:\Path\To\python.exe`。该路径必须指向基础 Python，不能指向另一个项目的虚拟环境。
+```bat
+set "WORKSPACEBRIDGE_PYTHON=C:\Path\To\python.exe"
+scripts\windows\install.cmd
+```
+
+开发者应使用：
+
+```bat
+scripts\windows\install-dev.cmd
+```
 
 ## 首次配置
 
-正式安装不会覆盖已有本地配置。首次安装生成：
-
-```text
-config\workspace-bridge.toml
-```
-
-它来源于公开的 `config\workspace-bridge.example.toml`，默认只读开放源码目录，并关闭进程和 Shell。需要开发依赖时使用 `scripts\windows\install-dev.cmd`。增加实际工作区时建议先保持只读：
+默认配置只读开放示例目录，并关闭进程和 Shell。增加实际工作区时建议先使用只读权限：
 
 ```toml
 [[roots]]
@@ -44,12 +41,24 @@ allow_process = false
 allow_shell = false
 ```
 
+详细配置见 [配置说明](configuration.md)。
+
 ## 验证并启动
 
 ```bat
 scripts\windows\doctor.cmd
 scripts\windows\start.cmd
 scripts\windows\status.cmd
+scripts\windows\health.cmd
 ```
 
-看到 `healthy: true` 或 `WorkspaceBridge is healthy` 表示本地 MCP 服务已经就绪。
+`health.cmd` 的三项检查均为 `OK` 时，本地 MCP 服务已经就绪。
+
+## 可选：登录自启
+
+```bat
+scripts\windows\startup-install.cmd
+scripts\windows\startup-status.cmd
+```
+
+该计划任务仅为当前 Windows 用户注册，登录后延迟启动 WorkspaceBridge。Tunnel Client 的凭据和生命周期应单独管理。
